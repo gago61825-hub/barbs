@@ -271,13 +271,8 @@ async function equipHandVerified(wantName) {
   let s = findSlot()
   if (s < 0) { try { await normalizeInvWindow() } catch (_) {} try { await syncInvWindow() } catch (_) {} s = findSlot() }
   if (s < 0) return false
-  if (s >= 36) {
-    try { bot.setQuickBarSlot(s - 36) } catch (_) {}
-    await sleep(150)
-    try { await syncInvWindow() } catch (_) {}
-    return handType() === wantId
-  }
   const destSlot = handSlot()
+  if (s === destSlot) return true
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
   const got = await clickVerify(s, 0, 0, () => { const cu = curItem(); return cu && cu.type === wantId }, 3)
