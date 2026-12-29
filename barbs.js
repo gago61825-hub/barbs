@@ -265,7 +265,7 @@ function connect() {
     } catch (_) {}
     spawnedFlag = false
     reconnects++
-    const delay = wasSpawned ? 15000 : Math.min(20000 + reconnects * 15000, 90000)
+    const delay = wasSpawned ? 4000 : Math.min(8000 + reconnects * 8000, 45000)
     log('reconnect in ms', delay)
     if (connectTimer) clearTimeout(connectTimer)
     connectTimer = setTimeout(connect, delay)
@@ -752,11 +752,13 @@ async function handle(cmd) {
       const isAirName = n => n === 'air' || n === 'cave_air' || n === 'void_air'
       const Vec3 = require('vec3').Vec3
       const v = new Vec3(base.x, base.y, base.z)
+      let iter = 0
       const ores = {}
       for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
         if (dx * dx + dz * dz > rad * rad) continue
         for (let dy = -dyMax; dy <= dyMax; dy++) {
           v.x = base.x + dx; v.y = base.y + dy; v.z = base.z + dz
+          if ((++iter & 16383) === 0) await sleep(0)
           const bb = bot.blockAt(v)
           if (!bb || !targets.includes(bb.name)) continue
           const bx = bb.position.x, by = bb.position.y, bz = bb.position.z
@@ -789,10 +791,12 @@ async function handle(cmd) {
       const isAirName = n => n === 'air' || n === 'cave_air' || n === 'void_air'
       const Vec3 = require('vec3').Vec3
       const v = new Vec3(base.x, base.y, base.z)
+      let iter = 0
       for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
         if (dx * dx + dz * dz > rad * rad) continue
         for (let dy = -dyMax; dy <= dyMax; dy++) {
           v.x = base.x + dx; v.y = base.y + dy; v.z = base.z + dz
+          if ((++iter & 16383) === 0) await sleep(0)
           const b = bot.blockAt(v)
           if (!b || !(b.name in found)) continue
           const bx = b.position.x, by = b.position.y, bz = b.position.z
