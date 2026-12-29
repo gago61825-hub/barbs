@@ -514,6 +514,68 @@ function logCount() {
   return bot.inventory.items().filter(i => /_log$|_wood$|planks/.test(i.name)).reduce((s, i) => s + i.count, 0)
 }
 
+async function mineBlocks(cmd) {
+      const want = cmd.count || 1
+      const match = cmd.match || 'deepslate'
+      const radius = cmd.radius || 5
+      const dropName = match === 'deepslate' ? 'cobbled_deepslate' : match
+      const isMatch = (b) => b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && (b.name === match || b.name === dropName)
+      const blacklist = new Set()
+      const bkey = (b) => b.position.x + ',' + b.position.y + ',' + b.position.z
+      const scan = (rad, dyMax) => {
+        const base = bot.entity.position.floored()
+        let best = null; let bd = 1e18
+        for (let dx = -rad; dx <= rad; dx++) for (let dy = -dyMax; dy <= dyMax; dy++) for (let dz = -rad; dz <= rad; dz++) {
+          const b = bot.blockAt(base.offset(dx, dy, dz))
+          if (!isMatch(b) || blacklist.has(bkey(b))) continue
+          let d = dx * dx + dz * dz + (dy < 0 ? dy * dy * 4 + 10 : dy * dy)
+          if (b.name === match) d -= 1000
+          if (d < bd) { bd = d; best = b }
+        }
+        return best
+      }
+      let got = 0
+      for (let i = 0; i < want + 4 && got < want; i++) {
+        let target = scan(radius, 4)
+        if (!target) {
+          const far = scan(24, 6)
+          if (far) {
+            log('digat: heading to nearest', far.name, 'at', far.position.toString())
+            try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 12000) } catch (_) {}
+            target = scan(radius, 4)
+            if (!target) blacklist.add(bkey(far))
+          }
+        }
+        if (!target) { log('digat: no block matching', match); break }
+        log('digat mining', target.name, 'at', target.position.toString())
+        let ok = false
+        const tpos = target.position.clone()
+        try {
+          await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true)
+          await equipBestFor(target)
+          sanitizeItem(bot.heldItem)
+          const client = bot._client
+          client.write('block_dig', { status: 0, location: tpos, face: 1 })
+          const t0 = Date.now()
+          while (Date.now() - t0 < 18000) {
+            try { await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+            bot.swingArm()
+            await sleep(250)
+            const cur = bot.blockAt(tpos)
+            if (!cur || cur.name !== target.name) { ok = true; break }
+          }
+          try { client.write('block_dig', { status: 2, location: tpos, face: 1 }) } catch (_) {}
+          if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
+        } catch (e) { log('digat dig err:', e.message) }
+        log('digat result', ok, target.name)
+        if (!ok) { blacklist.add(bkey(target)); continue }
+        got++
+        try { const hasItem = Object.values(bot.entities).some(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 3.5); if (hasItem) await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 3000) } catch (_) {}
+        await sleep(300)
+      }
+      log('digat done got', got, 'pos', bot.entity.position.toString())
+      return got
+    }
 async function handle(cmd) {
   if (!bot) return
   try {
@@ -622,76 +684,75 @@ async function handle(cmd) {
     }
     else if (cmd.act === 'gear') { await equipGear(); log('gear done') }
     else if (cmd.act === 'digat') {
-      const want = cmd.count || 1
-      const match = cmd.match || 'deepslate'
-      const radius = cmd.radius || 5
-      const dropName = match === 'deepslate' ? 'cobbled_deepslate' : match
-      const isMatch = (b) => b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && (b.name === match || b.name === dropName)
-      const blacklist = new Set()
-      const bkey = (b) => b.position.x + ',' + b.position.y + ',' + b.position.z
-      const scan = (rad, dyMax) => {
-        const base = bot.entity.position.floored()
-        let best = null; let bd = 1e18
-        for (let dx = -rad; dx <= rad; dx++) for (let dy = -dyMax; dy <= dyMax; dy++) for (let dz = -rad; dz <= rad; dz++) {
-          const b = bot.blockAt(base.offset(dx, dy, dz))
-          if (!isMatch(b) || blacklist.has(bkey(b))) continue
-          let d = dx * dx + dz * dz + (dy < 0 ? dy * dy * 4 + 10 : dy * dy)
-          if (b.name === match) d -= 1000
-          if (d < bd) { bd = d; best = b }
-        }
-        return best
-      }
-      let got = 0
-      for (let i = 0; i < want + 4 && got < want; i++) {
-        let target = scan(radius, 4)
-        if (!target) {
-          const far = scan(24, 6)
-          if (far) {
-            log('digat: heading to nearest', far.name, 'at', far.position.toString())
-            try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 12000) } catch (_) {}
-            target = scan(radius, 4)
-            if (!target) blacklist.add(bkey(far))
-          }
-        }
-        if (!target) { log('digat: no block matching', match); break }
-        log('digat mining', target.name, 'at', target.position.toString())
-        let ok = false
-        const tpos = target.position.clone()
-        try {
-          await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true)
-          await equipBestFor(target)
-          sanitizeItem(bot.heldItem)
-          const client = bot._client
-          client.write('block_dig', { status: 0, location: tpos, face: 1 })
-          const t0 = Date.now()
-          while (Date.now() - t0 < 18000) {
-            try { await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true) } catch (_) {}
-            bot.swingArm()
-            await sleep(250)
-            const cur = bot.blockAt(tpos)
-            if (!cur || cur.name !== target.name) { ok = true; break }
-          }
-          try { client.write('block_dig', { status: 2, location: tpos, face: 1 }) } catch (_) {}
-          if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
-        } catch (e) { log('digat dig err:', e.message) }
-        log('digat result', ok, target.name)
-        if (!ok) { blacklist.add(bkey(target)); continue }
-        got++
-        try { const hasItem = Object.values(bot.entities).some(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 3.5); if (hasItem) await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 3000) } catch (_) {}
-        await sleep(300)
-      }
-      log('digat done got', got, 'pos', bot.entity.position.toString())
+      const got = await mineBlocks(cmd)
       if (got > 0 && cmd.giveTo) {
         try {
           const q = findNamed(cmd.giveTo)
-          const it = bot.inventory.items().find(x => x.name === dropName)
+          const dn = cmd.drop || (cmd.match === 'deepslate' ? 'cobbled_deepslate' : cmd.match)
+          const it = bot.inventory.items().find(x => x.name === dn)
           if (q && it && bot.entity.position.distanceTo(q.position) <= 20) {
             await bot.lookAt(q.position.offset(0, 1.2, 0), true)
             await bot.toss(it.type, it.metadata, Math.min(got, it.count))
-            log('digat tossed', got, dropName, 'to', cmd.giveTo)
+            log('digat tossed', got, dn, 'to', cmd.giveTo)
           } else log('digat give: target not near or no item', !!q, !!it)
         } catch (e) { log('digat give err', e.message) }
       }
+    }
+    else if (cmd.act === 'fetch') {
+      const name = cmd.name || 'quack'
+      let q = findNamed(name)
+      if (!q) {
+        try { bot.chat('/tpa ' + name); log('fetch: tpa sent to', name) } catch (_) {}
+        const ft0 = Date.now()
+        while (Date.now() - ft0 < 20000 && !q) { await sleep(1000); q = findNamed(name) }
+      }
+      if (!q) log('fetch: player not reachable', name)
+      else {
+        try { await gotoOnce(q.position.x, q.position.y, q.position.z, 2, 12000) } catch (_) {}
+        const got = await mineBlocks(cmd)
+        q = findNamed(name)
+        const dropMap = { deepslate: 'cobbled_deepslate', stone: 'cobblestone', iron_ore: 'raw_iron', deepslate_iron_ore: 'raw_iron', gold_ore: 'raw_gold', deepslate_gold_ore: 'raw_gold', diamond_ore: 'diamond', deepslate_diamond_ore: 'diamond', coal_ore: 'coal', deepslate_coal_ore: 'coal', copper_ore: 'raw_copper', deepslate_copper_ore: 'raw_copper', lapis_ore: 'lapis_lazuli', deepslate_lapis_ore: 'lapis_lazuli', redstone_ore: 'redstone', deepslate_redstone_ore: 'redstone', emerald_ore: 'emerald', deepslate_emerald_ore: 'emerald' }
+        const dn = cmd.drop || dropMap[cmd.match] || cmd.match
+        const it = bot.inventory.items().find(x => x.name === dn)
+        if (got > 0 && q && it) {
+          try {
+            await bot.lookAt(q.position.offset(0, 1.2, 0), true)
+            await bot.toss(it.type, it.metadata, Math.min(got, it.count))
+            log('fetch tossed', got, dn, 'to', name)
+          } catch (e) { log('fetch toss err', e.message) }
+        }
+        log('fetch done got', got, 'pos', bot.entity.position.toString())
+      }
+    }
+    else if (cmd.act === 'scanall') {
+      const p = bot.entity.position
+      const base = p.floored()
+      const dirs = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0], NE: [1, -1], NW: [-1, -1], SE: [1, 1], SW: [-1, 1] }
+      const around = {}
+      for (const k in dirs) { const bb = bot.blockAt(base.offset(dirs[k][0], 0, dirs[k][1])); around[k] = bb ? bb.name : '?' }
+      const eyeB = bot.blockAt(base.offset(0, 1, 0))
+      const ents = Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && p.distanceTo(e.position) <= 32).sort((x, y) => p.distanceTo(x.position) - p.distanceTo(y.position)).slice(0, 8).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm')
+      const targets = ['iron_ore', 'deepslate_iron_ore', 'diamond_ore', 'deepslate_diamond_ore', 'gold_ore', 'deepslate_gold_ore']
+      const rad = cmd.radius || 24, dyMax = 16
+      const isAirName = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+      const ores = {}
+      for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
+        if (dx * dx + dz * dz > rad * rad) continue
+        for (let dy = -dyMax; dy <= dyMax; dy++) {
+          const bb = bot.blockAt(base.offset(dx, dy, dz))
+          if (!bb || !targets.includes(bb.name)) continue
+          const bp = bb.position; let exp = false
+          for (const off of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) { const nb = bot.blockAt(bp.offset(off[0], off[1], off[2])); if (nb && isAirName(nb.name)) { exp = true; break } }
+          if (!exp) continue
+          ores[bb.name] = ores[bb.name] || { n: 0, nearest: null }
+          ores[bb.name].n++
+          const d = Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz))
+          if (!ores[bb.name].nearest || d < ores[bb.name].nearest.d) ores[bb.name].nearest = { x: bp.x, y: bp.y, z: bp.z, d }
+        }
+      }
+      const out = { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), around, eyeLevel: eyeB ? eyeB.name : '?', ents, ores }
+      brainWrite('brainscan.json', out)
+      log('SCANALL pos', out.pos.join(','), 'hp', out.hp, 'food', out.food, 'ores', JSON.stringify(ores))
     }
     else if (cmd.act === 'xray') {
       const targets = cmd.targets || ['iron_ore','deepslate_iron_ore','diamond_ore','deepslate_diamond_ore','gold_ore','deepslate_gold_ore','copper_ore','deepslate_copper_ore','coal_ore','deepslate_coal_ore','lapis_ore','deepslate_lapis_ore','redstone_ore','deepslate_redstone_ore','emerald_ore','deepslate_emerald_ore']
@@ -1073,7 +1134,7 @@ if (CMD_POLL_URL) {
       req.on('error', () => {})
       req.setTimeout(8000, () => { try { req.destroy() } catch (_) {} })
     } catch (_) {}
-  }, 3000)
+  }, 2000)
   log('remote cmd polling enabled')
 }
 
