@@ -672,6 +672,31 @@ async function handle(cmd) {
         } catch (e) { log('digat give err', e.message) }
       }
     }
+    else if (cmd.act === 'xray') {
+      const targets = cmd.targets || ['iron_ore','deepslate_iron_ore','diamond_ore','deepslate_diamond_ore','gold_ore','deepslate_gold_ore','copper_ore','deepslate_copper_ore','coal_ore','deepslate_coal_ore','lapis_ore','deepslate_lapis_ore','redstone_ore','deepslate_redstone_ore','emerald_ore','deepslate_emerald_ore']
+      const rad = cmd.radius || 48
+      const dyMax = cmd.dy || 24
+      const base = bot.entity.position.floored()
+      const found = {}
+      const counts = {}
+      for (const t of targets) found[t] = []
+      for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
+        if (dx * dx + dz * dz > rad * rad) continue
+        for (let dy = -dyMax; dy <= dyMax; dy++) {
+          const b = bot.blockAt(base.offset(dx, dy, dz))
+          if (!b || !(b.name in found)) continue
+          counts[b.name] = (counts[b.name] || 0) + 1
+          const arr = found[b.name]
+          arr.push({ x: b.position.x, y: b.position.y, z: b.position.z, d: Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz)) })
+          arr.sort((a, c) => a.d - c.d)
+          if (arr.length > 4) arr.length = 4
+        }
+      }
+      const out = { ts: Date.now(), pos: [base.x, base.y, base.z], counts, nearest: found }
+      for (const t of targets) if (counts[t]) log('XRAY', t, 'x' + counts[t], JSON.stringify(found[t]))
+      log('XRAY done center', base.toString(), 'radius', rad)
+      brainWrite('brainxray.json', out)
+    }
     else if (cmd.act === 'digup') {
       const n = cmd.count || 1
       for (let i = 0; i < n; i++) {
