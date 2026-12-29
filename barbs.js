@@ -1108,7 +1108,7 @@ async function handle(cmd) {
             const tgt = ref.position.plus(fv)
             let afterN = '?'
             try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
-            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN }
+            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN, teOk: globalThis.__teOk || 0, teErr: globalThis.__teErr || '' }
           }
         } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
       }
@@ -2053,7 +2053,7 @@ async function reflexTick() {
   tickRun = false
 }
 setInterval(() => { reflexTick().catch(() => {}) }, 75)
-setInterval(() => { try { if (bot && spawnedFlag && bot._client && !inLobbyPos()) bot._client.write('client_tick_end', {}) } catch (_) {} }, 50)
+setInterval(() => { try { if (bot && spawnedFlag && bot._client && !inLobbyPos()) { bot._client.write('tick_end', {}); globalThis.__teOk = (globalThis.__teOk || 0) + 1 } } catch (e) { globalThis.__teErr = String(e.message || e).slice(0, 120) } }, 50)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
 let chatRing = []
