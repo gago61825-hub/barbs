@@ -591,23 +591,34 @@ async function handle(cmd) {
     } else if (cmd.act === 'cmd') bot.chat(cmd.text)
     else if (cmd.act === 'rclick') { await bot.activateItem(); log('rclick done') }
     else if (cmd.act === 'eat') {
-      const n = cmd.count || 3
-      for (let i = 0; i < n; i++) {
-        const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
-        if (!food) { log('eat: no food'); break }
-        await bot.equip(food, 'hand')
+      if (!globalThis.__eatBusy) {
+        globalThis.__eatBusy = true
         try {
-          if (typeof bot.consume === 'function') await bot.consume()
-          else { await bot.activateItem(); await sleep(2000); try { bot.deactivateItem() } catch (_) {} }
-        } catch (e) {
-          log('eat consume err', e.message)
-          try { await bot.activateItem(); await sleep(2000); try { bot.deactivateItem() } catch (_) {} } catch (_) {}
-        }
-        log('eat: ate', food.name, 'food', bot.food, 'hp', bot.health)
-        await sleep(300)
-        if (bot.food >= 18) break
+          const n = cmd.count || 3
+          for (let i = 0; i < n; i++) {
+            const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
+            if (!food) { log('eat: no food'); break }
+            await bot.equip(food, 'hand')
+            const foodBefore = bot.food
+            try { if (typeof bot.consume === 'function') await bot.consume() } catch (e) { log('eat consume err', e.message) }
+            if (bot.food === foodBefore) {
+              try {
+                globalThis.__useSeq = (globalThis.__useSeq || 0) + 1
+                const t0 = Date.now()
+                while (Date.now() - t0 < 2500) {
+                  try { bot._client.write('use_item', { hand: 0, sequence: globalThis.__useSeq++ }) } catch (_) {}
+                  await sleep(300)
+                  if (bot.food > foodBefore) break
+                }
+              } catch (e) { log('eat raw err', e.message) }
+            }
+            log('eat: tried', food.name, 'food', bot.food, 'hp', Math.round(bot.health * 10) / 10)
+            await sleep(300)
+            if (bot.food >= 18) break
+          }
+          log('eat done food', bot.food, 'hp', bot.health)
+        } finally { globalThis.__eatBusy = false }
       }
-      log('eat done food', bot.food, 'hp', bot.health)
     }
     else if (cmd.act === 'gear') { await equipGear(); log('gear done') }
     else if (cmd.act === 'digat') {
@@ -616,19 +627,22 @@ async function handle(cmd) {
       const radius = cmd.radius || 5
       const dropName = match === 'deepslate' ? 'cobbled_deepslate' : match
       const isMatch = (b) => b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && (b.name === match || b.name === dropName)
+      const blacklist = new Set()
+      const bkey = (b) => b.position.x + ',' + b.position.y + ',' + b.position.z
       const scan = (rad, dyMax) => {
         const base = bot.entity.position.floored()
         let best = null; let bd = 1e18
         for (let dx = -rad; dx <= rad; dx++) for (let dy = -dyMax; dy <= dyMax; dy++) for (let dz = -rad; dz <= rad; dz++) {
           const b = bot.blockAt(base.offset(dx, dy, dz))
-          if (!isMatch(b)) continue
-          const d = dx * dx + dy * dy + dz * dz - (b.name === match ? 1000 : 0)
+          if (!isMatch(b) || blacklist.has(bkey(b))) continue
+          let d = dx * dx + dz * dz + (dy < 0 ? dy * dy * 4 + 10 : dy * dy)
+          if (b.name === match) d -= 1000
           if (d < bd) { bd = d; best = b }
         }
         return best
       }
       let got = 0
-      for (let i = 0; i < want; i++) {
+      for (let i = 0; i < want + 4 && got < want; i++) {
         let target = scan(radius, 4)
         if (!target) {
           const far = scan(24, 6)
@@ -636,6 +650,7 @@ async function handle(cmd) {
             log('digat: heading to nearest', far.name, 'at', far.position.toString())
             try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 12000) } catch (_) {}
             target = scan(radius, 4)
+            if (!target) blacklist.add(bkey(far))
           }
         }
         if (!target) { log('digat: no block matching', match); break }
@@ -660,7 +675,7 @@ async function handle(cmd) {
           if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
         } catch (e) { log('digat dig err:', e.message) }
         log('digat result', ok, target.name)
-        if (!ok) break
+        if (!ok) { blacklist.add(bkey(target)); continue }
         got++
         try { const hasItem = Object.values(bot.entities).some(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 3.5); if (hasItem) await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 3000) } catch (_) {}
         await sleep(300)
