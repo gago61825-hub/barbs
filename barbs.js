@@ -2068,6 +2068,22 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'rawdig', ok, ms, block: bn, slot: tgtSlot, qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-', inSlot: ((bot.inventory.slots[tgtSlot] || {}).name) || '-' })
       log('rawdig', tgtSlot, bn, ok, ms)
     }
+    else if (cmd.act === 'rawdig2') {
+      const p = bot.entity.position
+      const b = bot.blockAt(p.offset(0, -1, 0))
+      const bn = b ? b.name : '?'
+      let ok = false, ms = -1
+      if (b && b.name !== 'air') {
+        try { await bot.lookAt(b.position.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+        const t0 = Date.now()
+        try { await Promise.race([bot.dig(b), sleep(25000)]); ok = true } catch (_) {}
+        ms = Date.now() - t0
+        await sleep(600)
+      }
+      try { await syncInvWindow() } catch (_) {}
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'rawdig2', ok, ms, block: bn, qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-' })
+      log('rawdig2', bn, ok, ms)
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
