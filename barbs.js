@@ -98,7 +98,7 @@ async function syncInvWindow() {
     try { bot.on('setWindowItems:0', onItems) } catch (_) {}
     const iv = setInterval(() => { if (Date.now() - t0 > 80 && Date.now() - lastAt > 140) finish(true) }, 25)
     setTimeout(() => finish(false), 3000)
-    try { bot._client.write('window_click', { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: hsOfItemObj(bot.inventory.selectedItem) }) } catch (_) { finish(false) }
+    try { bot._client.write('window_click', { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: null }) } catch (_) { finish(false) }
   })
 }
 async function rawClick(slot, button, cursorClaim, mode) {
@@ -263,20 +263,21 @@ async function equipHandVerified(wantName) {
   let wantId = null
   try { const md = require('minecraft-data')(bot.version); const d = md.itemsByName[wantName]; if (d) wantId = d.id } catch (_) {}
   if (wantId === null) return false
-  try { if (bot.heldItem && bot.heldItem.type === wantId) return true } catch (_) {}
-  const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
-  try { await normalizeInvWindow() } catch (_) {}
+  const handSlot = () => 36 + (bot.quickBarSlot || 0)
+  const handType = () => { const it = bot.inventory.slots[handSlot()]; return it ? it.type : -1 }
   try { await syncInvWindow() } catch (_) {}
-  const s = findSlot()
+  if (handType() === wantId) return true
+  const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
+  let s = findSlot()
+  if (s < 0) { try { await normalizeInvWindow() } catch (_) {} try { await syncInvWindow() } catch (_) {} s = findSlot() }
   if (s < 0) return false
   if (s >= 36) {
     try { bot.setQuickBarSlot(s - 36) } catch (_) {}
     await sleep(150)
     try { await syncInvWindow() } catch (_) {}
-    const h = bot.heldItem
-    return !!(h && h.type === wantId)
+    return handType() === wantId
   }
-  const destSlot = 36 + (bot.quickBarSlot || 0)
+  const destSlot = handSlot()
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
   const got = await clickVerify(s, 0, 0, () => { const cu = curItem(); return cu && cu.type === wantId }, 3)
@@ -289,8 +290,7 @@ async function equipHandVerified(wantName) {
     if (t >= 0) await clickVerify(t, 0, 0, () => !curItem(), 3)
   }
   try { await syncInvWindow() } catch (_) {}
-  const h = bot.heldItem
-  return !!(h && h.type === wantId)
+  return handType() === wantId
 }
 async function rawCraft2x2(recipe, crafts) {
   let cells = []
@@ -392,6 +392,7 @@ function dumpWindow(w) {
     } catch (e) {}
     log(' slot', i, s.name, 'x' + s.count, nm ? ('"' + nm + '"') : '')
   })
+  try { const arr = []; w.slots.forEach((s, i) => { if (!s) return; let nm = ''; try { const cn = (s.components || []).find(c => c.type === 'custom_name'); if (cn) nm = chatText(cn.data) } catch (_) {} arr.push(i + ':' + s.name + 'x' + s.count + (nm ? ' "' + nm + '"' : '')) }); brainWrite('brainxray.json', { ts: Date.now(), act: 'window', wtype: w.type, slots: arr.join(' | ') }) } catch (_) {}
 }
 function findNamed(name) {
   if (!bot) return null
@@ -784,9 +785,11 @@ async function digRaw(block) {
     await equipBestFor(block)
     sanitizeItem(bot.heldItem)
     const client = bot._client
-    const hasPick = bot.heldItem && bot.heldItem.name.includes('pickaxe')
+    try { await syncInvWindow() } catch (_) {}
+    const hsIt = bot.inventory.slots[36 + (bot.quickBarSlot || 0)]
+    const hasPick = !!(hsIt && hsIt.name.includes('pickaxe'))
     if (digLegacy) {
-      const lwaits = /stone|deepslate|obsidian|concrete/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
+      const lwaits = /stone|deepslate|obsidian|concrete|_ore/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
       for (const waitMs of lwaits) {
         client.write('block_dig', { status: 0, location: pos, face: 1 })
         const t0 = Date.now()
@@ -798,7 +801,7 @@ async function digRaw(block) {
       }
       return false
     }
-    const waits = /ancient_debris|obsidian/.test(block.name) ? (hasPick ? [9800, 15000, 20000] : [20000, 28000]) : /stone|deepslate|concrete/.test(block.name) ? (hasPick ? [2700, 4500, 7000] : [7500, 10000, 14000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1200, 2400, 4200] : [800, 1700, 3200]
+    const waits = /ancient_debris|obsidian/.test(block.name) ? (hasPick ? [9800, 15000, 20000] : [20000, 28000]) : /stone|deepslate|concrete|_ore/.test(block.name) ? (hasPick ? [2700, 4500, 7000] : [7500, 10000, 14000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1200, 2400, 4200] : [800, 1700, 3200]
     for (const waitMs of waits) {
       try { bot.swingArm() } catch (_) {}
           await sleep(120)
@@ -2393,7 +2396,7 @@ function writeBrainState() {
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
     } catch (_) {}
-    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', refl: globalThis.__lastReflex || '-', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', refl: globalThis.__lastReflex || '-', held: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
   } catch (_) {}
 }
 setInterval(writeBrainState, 5000)
