@@ -448,6 +448,7 @@ async function navigateTo(tx, ty, tz, opts = {}) {
   return false
 }
 function sanitizeItem(it) { try { if (it && !Array.isArray(it.enchantments)) it.enchantments = [] } catch (_) {} }
+let digLegacy = false
 async function digRaw(block) {
   const pos = block.position
   try {
@@ -456,6 +457,19 @@ async function digRaw(block) {
     sanitizeItem(bot.heldItem)
     const client = bot._client
     const hasPick = bot.heldItem && bot.heldItem.name.includes('pickaxe')
+    if (digLegacy) {
+      const lwaits = /stone|deepslate|obsidian|concrete/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
+      for (const waitMs of lwaits) {
+        client.write('block_dig', { status: 0, location: pos, face: 1 })
+        const t0 = Date.now()
+        while (Date.now() - t0 < waitMs) { bot.swingArm(); await sleep(170 + Math.random() * 260) }
+        client.write('block_dig', { status: 2, location: pos, face: 1 })
+        await sleep(450)
+        const cur = bot.blockAt(pos)
+        if (!cur || cur.name !== block.name) return true
+      }
+      return false
+    }
     const waits = /ancient_debris|obsidian/.test(block.name) ? (hasPick ? [9800, 15000, 20000] : [20000, 28000]) : /stone|deepslate|concrete/.test(block.name) ? (hasPick ? [2700, 4500, 7000] : [7500, 10000, 14000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1200, 2400, 4200] : [800, 1700, 3200]
     for (const waitMs of waits) {
       try { bot.swingArm() } catch (_) {}
@@ -1425,6 +1439,7 @@ async function handle(cmd) {
       try { writeBrainState() } catch (_) {}
       log('equipbest done')
     }
+    else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
       const p = bot.entity.position
