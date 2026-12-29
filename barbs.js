@@ -158,8 +158,9 @@ async function rawCraft2x2(recipe, crafts) {
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
   const need0 = {}
   for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
-  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
   await normalizeInvWindow()
+  snapDbg('afterNormalize')
+  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
     const before = invCountById(resultId)
