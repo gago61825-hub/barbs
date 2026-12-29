@@ -267,22 +267,22 @@ async function equipHandVerified(wantName) {
   const handType = () => { const it = bot.inventory.slots[handSlot()]; return it ? it.type : -1 }
   if (handType() === wantId) return true
   const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
-  const s = findSlot()
-  if (s < 0) return false
+  let s = findSlot()
+  const cu0 = curItem()
+  const haveCursor = !!(cu0 && cu0.type === wantId)
+  if (s < 0 && !haveCursor) { try { await syncInvWindow() } catch (_) {} s = findSlot() }
+  if (s < 0 && !haveCursor) return false
   const destSlot = handSlot()
   if (s === destSlot) return true
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
-  const waitPred = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (pred()) return true } catch (_) {} await sleep(90) } return false }
-  try { await bot.clickWindow(s, 0, 0) } catch (_) {}
-  if (!(await waitPred(() => { const cu = curItem(); return cu && cu.type === wantId }, 1800))) return false
+  if (!haveCursor) { try { await bot.clickWindow(s, 0, 0) } catch (_) {} await sleep(700) }
   try { await bot.clickWindow(destSlot, 0, 0) } catch (_) {}
-  if (!(await waitPred(() => { const d = bot.inventory.slots[destSlot]; return d && d.type === wantId }, 1800))) return false
-  if (curItem()) {
-    let t = prevType >= 0 ? invSlotOfItemId(prevType) : -1
-    if (t < 0) t = firstEmptyInvSlot()
-    if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(350) }
-  }
+  await sleep(700)
+  if (prevType >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
+  try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
+  await sleep(200)
+  try { await syncInvWindow() } catch (_) {}
   return handType() === wantId
 }
 async function rawCraft2x2(recipe, crafts) {
@@ -654,13 +654,15 @@ async function gotoOnce(x, y, z, range, timeoutMs) {
 }
 async function equipBestFor(block) {
   try {
-    const all = []
-    for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it) all.push(it) }
-    let want = null
-    if (/_log$|_wood$|leaves/.test(block.name)) want = all.find(i => i.name.endsWith('_axe'))
-    else if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) want = all.find(i => i.name.endsWith('_pickaxe'))
-    else if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) want = all.find(i => i.name.endsWith('_shovel'))
-    if (!want) want = all.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
+    const scan = () => { const all = []; for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it) all.push(it) } return all }
+    const pick = (all) => {
+      if (/_log$|_wood$|leaves/.test(block.name)) return all.find(i => i.name.endsWith('_axe'))
+      if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) return all.find(i => i.name.endsWith('_pickaxe'))
+      if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) return all.find(i => i.name.endsWith('_shovel'))
+      return all.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
+    }
+    let want = pick(scan())
+    if (!want) { try { await syncInvWindow() } catch (_) {} want = pick(scan()) }
     if (want) return await equipHandVerified(want.name)
     return false
   } catch (e) { return false }
