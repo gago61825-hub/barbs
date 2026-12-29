@@ -96,16 +96,45 @@ async function syncInvWindow() {
 }
 async function rawClick(slot, button, cursorClaim, mode) {
   const before = globalThis.__lastStateId || 0
-  bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: cursorClaim })
+  bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null })
   const t0 = Date.now()
   while (Date.now() - t0 < 700) { if ((globalThis.__lastStateId || 0) !== before) return true; await sleep(12) }
   return (globalThis.__lastStateId || 0) !== before
 }
+function curItem() { try { return bot.inventory.selectedItem || null } catch (_) { return null } }
+function snapDbg(tag) {
+  try {
+    const s = i => { const it = bot.inventory.slots[i]; return it ? it.type + 'x' + it.count : '-' }
+    const cu = curItem()
+    globalThis.__craftDbg.push(tag + ' s0=' + s(0) + ' s1=' + s(1) + ' s2=' + s(2) + ' s3=' + s(3) + ' s4=' + s(4) + ' cur=' + (cu ? cu.type + 'x' + cu.count : '-') + ' sid=' + (globalThis.__lastStateId || 0))
+  } catch (_) {}
+}
+async function clickVerify(slot, button, mode, pred, tries) {
+  tries = tries || 3
+  for (let t = 0; t < tries; t++) {
+    const before = globalThis.__lastStateId || 0
+    try { bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null }) } catch (_) { break }
+    const t0 = Date.now()
+    while (Date.now() - t0 < 350) { if ((globalThis.__lastStateId || 0) !== before) break; await sleep(12) }
+    await syncInvWindow()
+    try { if (pred()) return true } catch (_) {}
+  }
+  return false
+}
 function firstEmptyInvSlot() { for (let s = 9; s <= 44; s++) if (!bot.inventory.slots[s]) return s; return -1 }
 async function normalizeInvWindow() {
   await syncInvWindow()
-  for (const gs of [1, 2, 3, 4]) { if (bot.inventory.slots[gs]) await rawClick(gs, 0, null, 1) }
-  if (bot.inventory.selectedItem) { const s = firstEmptyInvSlot(); if (s >= 0) await rawClick(s, 0, null, 0) }
+  for (let i = 0; i < 8; i++) {
+    const gs = [1, 2, 3, 4].find(g => bot.inventory.slots[g])
+    if (gs === undefined) break
+    await clickVerify(gs, 0, 1, () => !bot.inventory.slots[gs], 2)
+  }
+  for (let i = 0; i < 8; i++) {
+    if (!curItem()) break
+    const s = firstEmptyInvSlot()
+    if (s < 0) break
+    await clickVerify(s, 0, 0, () => !curItem(), 2)
+  }
   await syncInvWindow()
 }
 function invSlotOfItemId(id) {
@@ -125,6 +154,7 @@ async function rawCraft2x2(recipe, crafts) {
   }
   if (!cells.length) return 0
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
+  globalThis.__craftDbg = []
   const need0 = {}
   for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
   for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { log('rawcraft: missing ingredient', idS); return 0 } }
@@ -138,20 +168,34 @@ async function rawCraft2x2(recipe, crafts) {
     for (const idS of Object.keys(need)) { if (invCountById(+idS) < need[idS]) { okAll = false; break } }
     if (!okAll) break
     for (const c of cells) {
+      let s = invSlotOfItemId(c.id)
+      if (s < 0) { okAll = false; break }
+      if (!curItem()) {
+        const got = await clickVerify(s, 0, 0, () => { const cu = curItem(); return cu && cu.type === c.id }, 3)
+        snapDbg('pickup slot' + s)
+        if (!got) { okAll = false; break }
+      }
       for (let k = 0; k < c.n; k++) {
-        const s = invSlotOfItemId(c.id)
-        if (s < 0) { okAll = false; break }
-        await rawClick(s, 1, hsClaim(c.id, 1), 0)
-        await rawClick(c.slot, 0, null, 0)
+        const gc0 = bot.inventory.slots[c.slot] ? bot.inventory.slots[c.slot].count : 0
+        const placed = await clickVerify(c.slot, 1, 0, () => { const gc = bot.inventory.slots[c.slot]; return gc && gc.count > gc0 }, 3)
+        snapDbg('place cell' + c.slot + '#' + k)
+        if (!placed) { okAll = false; break }
       }
       if (!okAll) break
+      if (curItem()) {
+        s = invSlotOfItemId(c.id)
+        if (s >= 0) await clickVerify(s, 0, 0, () => !curItem(), 3)
+        snapDbg('returnrest')
+      }
     }
     if (!okAll) { await normalizeInvWindow(); break }
     let offered = false
     const tw = Date.now()
     while (Date.now() - tw < 2200) { const r0 = bot.inventory.slots[0]; if (r0 && r0.type === resultId) { offered = true; break } await sleep(40) }
+    snapDbg('offered?=' + offered)
     if (!offered) { log('rawcraft: server offers no result for item', resultId); await normalizeInvWindow(); break }
-    await rawClick(0, 0, null, 1)
+    await clickVerify(0, 0, 1, () => invCountById(resultId) > before, 3)
+    snapDbg('shiftresult')
     const tg = Date.now()
     while (Date.now() - tg < 2000) { if (!bot.inventory.slots[1] && !bot.inventory.slots[2] && !bot.inventory.slots[3] && !bot.inventory.slots[4]) break; await sleep(40) }
     await syncInvWindow()
@@ -1028,7 +1072,7 @@ async function handle(cmd) {
         const before = invCountById(itDef.id)
         if (recs.length) {
           const made = await rawCraft2x2(recs[0], Math.ceil(wantC / (recs[0].result.count || 1)))
-          res = { ok: invCountById(itDef.id) >= before + wantC, made, before, after: invCountById(itDef.id) }
+          res = { ok: invCountById(itDef.id) >= before + wantC, made, before, after: invCountById(itDef.id), dbg: (globalThis.__craftDbg || []).slice(-24) }
         } else res = { ok: false, err: 'no 2x2 recipe' }
       }
       try { brainWrite('brainxray.json', { ts: Date.now(), act: 'rcraft', item: wantN, ...res }) } catch (_) {}
@@ -1820,7 +1864,7 @@ async function reflexTick() {
   tickRun = true
   try {
     if (!bot || !bot.entity || !spawnedFlag || globalThis.__reflexOn === false) return
-    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
+    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined && (pk.windowId === 0 || pk.windowId === undefined)) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined && (pk.windowId === 0 || pk.windowId === undefined)) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
     if (inLobbyPos()) { if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} } return }
     const p = bot.entity.position, now = Date.now()
     const feet = p.floored()
