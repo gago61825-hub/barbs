@@ -160,6 +160,7 @@ async function rawCraft2x2(recipe, crafts) {
   await normalizeInvWindow()
   snapDbg('afterNormalize')
   for (const c of cells) { if (PLANK_IDS.has(c.id) && invCountById(c.id) < c.n) { let best = -1, bestN = 0; for (const pid of PLANK_IDS) { const have = invCountById(pid); if (have > bestN) { bestN = have; best = pid } } if (best >= 0 && bestN >= c.n) c.id = best } }
+  snapDbg('subs cells=' + cells.map(c => c.id).join(',') + ' have36=' + invCountById(36) + ' have39=' + invCountById(39) + ' have41=' + invCountById(41) + ' have137=' + invCountById(137))
   const need0 = {}
   for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
   for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
