@@ -115,7 +115,7 @@ function connect() {
   connSpawned = false
   let transferred = false
   bot = mineflayer.createBot({
-    host: '141.98.19.60',
+    host: '104.225.253.5',
     username: 'barbs',
     version: '1.21.11',
     auth: 'offline',
