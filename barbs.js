@@ -19,6 +19,26 @@ let connectTimer = null
 
 const log = (...a) => { const line = new Date().toISOString() + ' ' + a.map(x => (x && typeof x === 'object') ? JSON.stringify(x) : String(x)).join(' '); console.log(line); try { fs.appendFileSync('./barbs.log', line + '\n') } catch (_) {} }
 
+function brainWrite(file, obj) {
+  try {
+    const pollUrl = process.env.CMD_POLL_URL || ''
+    const key = process.env.CMD_API_KEY || ''
+    if (!pollUrl || !key || !pollUrl.includes('/files/contents')) return
+    let writeUrl = pollUrl.replace('/files/contents', '/files/write').replace(/([?&]file=)[^&]*/, '$1' + file)
+    if (!writeUrl.includes('file=' + file)) writeUrl += (writeUrl.includes('?') ? '&' : '?') + 'file=' + file
+    const lib = writeUrl.startsWith('https') ? require('https') : require('http')
+    const body = typeof obj === 'string' ? obj : JSON.stringify(obj)
+    const rq = lib.request(writeUrl, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'text/plain', 'Content-Length': Buffer.byteLength(body) } }, rs => { rs.resume() })
+    rq.on('error', () => {})
+    rq.setTimeout(8000, () => { try { rq.destroy() } catch (_) {} })
+    rq.end(body)
+  } catch (_) {}
+}
+async function runCmd(cmd) {
+  const list = Array.isArray(cmd) ? cmd : [cmd]
+  for (const c of list) { try { await handle(c) } catch (_) {} }
+  brainWrite('brainresult.json', { forTs: (list[list.length - 1] && list[list.length - 1].ts) || Date.now(), acts: list.map(c => c.act), doneAt: Date.now() })
+}
 function chatText(n) {
   if (!n) return ''
   if (Array.isArray(n)) return n.map(chatText).join('')
@@ -588,28 +608,39 @@ async function handle(cmd) {
       const want = cmd.count || 1
       const match = cmd.match || 'deepslate'
       const radius = cmd.radius || 5
+      const dropName = match === 'deepslate' ? 'cobbled_deepslate' : match
+      const isMatch = (b) => b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && (b.name === match || b.name === dropName)
+      const scan = (rad, dyMax) => {
+        const base = bot.entity.position.floored()
+        let best = null; let bd = 1e18
+        for (let dx = -rad; dx <= rad; dx++) for (let dy = -dyMax; dy <= dyMax; dy++) for (let dz = -rad; dz <= rad; dz++) {
+          const b = bot.blockAt(base.offset(dx, dy, dz))
+          if (!isMatch(b)) continue
+          const d = dx * dx + dy * dy + dz * dz - (b.name === match ? 1000 : 0)
+          if (d < bd) { bd = d; best = b }
+        }
+        return best
+      }
       let got = 0
       for (let i = 0; i < want; i++) {
-        const base = bot.entity.position.floored()
-        let target = null; let bd = 1e18
-        for (let dx = -radius; dx <= radius; dx++) for (let dy = -4; dy <= 4; dy++) for (let dz = -radius; dz <= radius; dz++) {
-          const b = bot.blockAt(base.offset(dx, dy, dz))
-          if (!b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') continue
-          const exact = b.name === match
-          if (!exact && !(match === 'deepslate' && b.name === 'cobbled_deepslate')) continue
-          const d = dx * dx + dy * dy + dz * dz - (exact ? 1000 : 0)
-          if (d < bd) { bd = d; target = b }
+        let target = scan(radius, 4)
+        if (!target) {
+          const far = scan(24, 6)
+          if (far) {
+            log('digat: heading to nearest', far.name, 'at', far.position.toString())
+            try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 25000) } catch (_) {}
+            target = scan(radius, 4)
+          }
         }
-        if (!target) { log('digat: no block matching', match, 'within', radius); break }
+        if (!target) { log('digat: no block matching', match); break }
         log('digat mining', target.name, 'at', target.position.toString())
         let ok = false
+        const tpos = target.position.clone()
         try {
-          await bot.lookAt(target.position.offset(0.5, 0.5, 0.5), true)
+          await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true)
           await equipBestFor(target)
           sanitizeItem(bot.heldItem)
-          log('digat held', bot.heldItem ? bot.heldItem.name : 'none')
           const client = bot._client
-          const tpos = target.position.clone()
           client.write('block_dig', { status: 0, location: tpos, face: 1 })
           const t0 = Date.now()
           while (Date.now() - t0 < 18000) {
@@ -625,9 +656,21 @@ async function handle(cmd) {
         log('digat result', ok, target.name)
         if (!ok) break
         got++
-        await sleep(400)
+        try { await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 5000) } catch (_) {}
+        await sleep(300)
       }
       log('digat done got', got, 'pos', bot.entity.position.toString())
+      if (got > 0 && cmd.giveTo) {
+        try {
+          const q = findNamed(cmd.giveTo)
+          const it = bot.inventory.items().find(x => x.name === dropName)
+          if (q && it && bot.entity.position.distanceTo(q.position) <= 20) {
+            await bot.lookAt(q.position.offset(0, 1.2, 0), true)
+            await bot.toss(it.type, it.metadata, Math.min(got, it.count))
+            log('digat tossed', got, dropName, 'to', cmd.giveTo)
+          } else log('digat give: target not near or no item', !!q, !!it)
+        } catch (e) { log('digat give err', e.message) }
+      }
     }
     else if (cmd.act === 'digup') {
       const n = cmd.count || 1
@@ -949,7 +992,7 @@ async function handle(cmd) {
 setInterval(() => {
   try {
     const cmd = JSON.parse(fs.readFileSync(CMD, 'utf8'))
-    if (cmd && cmd.ts !== lastCmdTs) { lastCmdTs = cmd.ts; handle(cmd) }
+    const k = Array.isArray(cmd) ? ((cmd[cmd.length - 1] || {}).ts) : (cmd && cmd.ts); if (cmd && k !== undefined && k !== lastCmdTs) { lastCmdTs = k; runCmd(cmd) }
   } catch (e) {}
 }, 400)
 
@@ -966,7 +1009,7 @@ if (CMD_POLL_URL) {
         res.on('end', () => {
           try {
             const cmd = JSON.parse(data)
-            if (cmd && cmd.ts !== lastCmdTs) { lastCmdTs = cmd.ts; handle(cmd) }
+            const k = Array.isArray(cmd) ? ((cmd[cmd.length - 1] || {}).ts) : (cmd && cmd.ts); if (cmd && k !== undefined && k !== lastCmdTs) { lastCmdTs = k; runCmd(cmd) }
           } catch (_) {}
         })
       })
@@ -1100,6 +1143,20 @@ setInterval(async () => {
 }, 1000)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
+setInterval(() => {
+  try {
+    if (!bot || !spawnedFlag || !bot.entity) return
+    const p = bot.entity.position
+    let near = ''
+    try {
+      const es = Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && p.distanceTo(e.position) <= 32)
+      es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
+      near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
+    } catch (_) {}
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near })
+  } catch (_) {}
+}, 15000)
+
 setInterval(() => {
   try {
     if (!bot || !spawnedFlag || !bot.entity) return
