@@ -53,6 +53,25 @@ function findNamed(name) {
   return null
 }
 
+let silvaLastTry = 0
+async function silvaGoSurvival() {
+  if (!bot || navBusy) return
+  if (Date.now() - silvaLastTry < 20000) return
+  silvaLastTry = Date.now()
+  navBusy = true
+  try {
+    const sugar = bot.inventory.items().find(i => i.name === 'sugar')
+    if (!sugar) return
+    await bot.equip(sugar, 'hand')
+    await bot.activateItem()
+    await new Promise(r => setTimeout(r, 1200))
+    const w = bot.currentWindow
+    if (!w) { log('silva: sugar menu did not open'); return }
+    log('silva: clicking slot 11 (survival)')
+    await bot.clickWindow(11, 0, 0)
+  } catch (e) { log('silva transfer err', e.message) }
+  finally { setTimeout(() => { navBusy = false }, 5000) }
+}
 async function navToMode() {
   if (!bot || navBusy) return
   navBusy = true
@@ -973,6 +992,7 @@ setInterval(async () => {
     const p = bot.entity.position
     const inLobby = Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75
     if (inLobby && loggedIn && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode()
+    else if (loggedIn && bot.inventory.items().some(i => i.name === 'sugar') && !bot.inventory.items().some(i => i.name === 'oak_fence')) silvaGoSurvival()
     if (!loggedIn && !registered && connStart && Date.now() - connStart > 6000 && Date.now() - lastAuthSend > 8000) {
       try { bot.chat('/login ' + PASSWORD); lastAuthSend = Date.now(); log('proactive /login (no prompt seen)') } catch (_) {}
     }
