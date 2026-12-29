@@ -1100,23 +1100,52 @@ async function handle(cmd) {
       log('rcraft', wantN, JSON.stringify(res))
     }
     else if (cmd.act === 'rtp') { try { bot.chat('/rtp') } catch (e) { log('rtp err', e.message) } log('rtp sent') }
+    else if (cmd.act === 'invdump') {
+      try { await syncInvWindow() } catch (_) {}
+      const slots = []
+      for (let i = 0; i < 46; i++) { const sIt = bot.inventory.slots[i]; slots.push(sIt ? i + ':' + sIt.type + 'x' + sIt.count : i + ':-') }
+      const cuD = curItem()
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'invdump', slots: slots.join(' '), cursor: cuD ? cuD.type + 'x' + cuD.count : '-', held: bot.heldItem ? bot.heldItem.type + 'x' + bot.heldItem.count : '-', sid: sidFor(0), sidByWin: globalThis.__sidByWin || {} })
+      log('invdump done')
+    }
     else if (cmd.act === 'placeat') {
       const Vec3 = require('vec3').Vec3
-      const it = bot.inventory.items().find(i => i.name === (cmd.item || 'crafting_table'))
+      const want = cmd.item || 'crafting_table'
       let res = { ok: false, err: 'no item' }
+      try { await normalizeInvWindow() } catch (_) {}
+      try { await syncInvWindow() } catch (_) {}
+      const findIt = () => bot.inventory.items().find(i => i.name === want)
+      const it = findIt()
       if (it) {
         try {
           await bot.equip(it, 'hand')
-          const ref = bot.blockAt(new Vec3(cmd.x, cmd.y, cmd.z))
-          if (!ref || ref.name === 'air' || ref.name === 'cave_air') res = { ok: false, err: 'no ref block' }
+          await syncInvWindow()
+          if (!bot.heldItem || bot.heldItem.name !== want) { const it2 = findIt(); if (it2) { await bot.equip(it2, 'hand'); await syncInvWindow() } }
+          const cuH = curItem()
+          if (!bot.heldItem || bot.heldItem.name !== want) res = { ok: false, err: 'held mismatch ' + (bot.heldItem ? bot.heldItem.name : 'none'), cursor: cuH ? cuH.name + 'x' + cuH.count : '-' }
           else {
-            const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
-            let rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table')
-            if (!rp.verified) { await sleep(900); let lagOk = false; try { const lb = bot.blockAt(ref.position.plus(fv)); lagOk = !!(lb && lb.name === (cmd.item || 'crafting_table')) } catch (_) {} if (lagOk) { rp.verified = true } else if (bot.inventory.items().some(i => i.name === (cmd.item || 'crafting_table'))) { rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table') } }
-            const tgt = ref.position.plus(fv)
-            let afterN = '?'
-            try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
-            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN, held: rp.held || '?', teOk: globalThis.__teOk || 0, teErr: globalThis.__teErr || '' }
+            const ref = bot.blockAt(new Vec3(cmd.x, cmd.y, cmd.z))
+            if (!ref || ref.name === 'air' || ref.name === 'cave_air') res = { ok: false, err: 'no ref block' }
+            else {
+              const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
+              let rp = await rawPlace(ref.position, fv, want)
+              if (!rp.verified) {
+                await sleep(900)
+                let lagOk = false
+                try { const lb = bot.blockAt(ref.position.plus(fv)); lagOk = !!(lb && lb.name === want) } catch (_) {}
+                if (lagOk) rp.verified = true
+                else if (findIt()) {
+                  await syncInvWindow()
+                  if (!bot.heldItem || bot.heldItem.name !== want) { const it3 = findIt(); if (it3) { await bot.equip(it3, 'hand'); await syncInvWindow() } }
+                  if (bot.heldItem && bot.heldItem.name === want) rp = await rawPlace(ref.position, fv, want)
+                }
+              }
+              const tgt = ref.position.plus(fv)
+              let afterN = '?'
+              try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
+              const cuE = curItem()
+              res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN, held: rp.held || '?', cursor: cuE ? cuE.name + 'x' + cuE.count : '-', teOk: globalThis.__teOk || 0, teErr: globalThis.__teErr || '' }
+            }
           }
         } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
       }
@@ -1548,7 +1577,10 @@ async function handle(cmd) {
         const it = bot.inventory.items().find(i => i.name === 'crafting_table')
         if (!it) return null
         try {
+          try { await normalizeInvWindow() } catch (_) {}
           await bot.equip(it, 'hand')
+          try { await syncInvWindow() } catch (_) {}
+          if (!bot.heldItem || bot.heldItem.name !== 'crafting_table') return null
           const p = bot.entity.position.floored()
           const Vec3 = require('vec3').Vec3
           const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
@@ -1556,7 +1588,7 @@ async function handle(cmd) {
             const below = bot.blockAt(new Vec3(p.x + dx, p.y - 1, p.z + dz))
             const at = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz))
             if (below && at && !isAirN(below.name) && isAirN(at.name)) {
-              await bot.placeBlock(below, new Vec3(0, 1, 0))
+              await rawPlace(below, new Vec3(0, 1, 0), 'crafting_table')
               await sleep(400)
               const t = bot.findBlock({ matching: (b) => b && b.name === 'crafting_table', maxDistance: 6 })
               if (t) return t
