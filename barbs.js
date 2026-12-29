@@ -273,18 +273,15 @@ async function equipHandVerified(wantName) {
   if (s === destSlot) return true
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
+  const waitPred = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (pred()) return true } catch (_) {} await sleep(90) } return false }
   try { await bot.clickWindow(s, 0, 0) } catch (_) {}
-  await sleep(300)
-  const cu = curItem()
-  if (!cu || cu.type !== wantId) return false
+  if (!(await waitPred(() => { const cu = curItem(); return cu && cu.type === wantId }, 1800))) return false
   try { await bot.clickWindow(destSlot, 0, 0) } catch (_) {}
-  await sleep(300)
-  const dIt = bot.inventory.slots[destSlot]
-  if (!dIt || dIt.type !== wantId) return false
+  if (!(await waitPred(() => { const d = bot.inventory.slots[destSlot]; return d && d.type === wantId }, 1800))) return false
   if (curItem()) {
     let t = prevType >= 0 ? invSlotOfItemId(prevType) : -1
     if (t < 0) t = firstEmptyInvSlot()
-    if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(300) }
+    if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(350) }
   }
   return handType() === wantId
 }
@@ -2018,6 +2015,7 @@ async function handle(cmd) {
       try { writeBrainState() } catch (_) {}
       log('equipbest done')
     }
+    else if (cmd.act === 'setqb') { try { bot.setQuickBarSlot(cmd.slot) } catch (_) {} await sleep(400); try { brainWrite('brainxray.json', { ts: Date.now(), act: 'setqb', qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-' }) } catch (_) {} }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
