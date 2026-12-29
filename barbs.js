@@ -710,12 +710,13 @@ async function handle(cmd) {
         try {
           const n = cmd.count || 3
           for (let i = 0; i < n; i++) {
-            const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
+            const FOODS = ['cooked_beef','cooked_porkchop','cooked_mutton','cooked_chicken','cooked_cod','cooked_salmon','cooked_rabbit','bread','baked_potato','golden_carrot','carrot','potato','apple','golden_apple','melon_slice','sweet_berries','cookie','pumpkin_pie','beetroot','kelp','dried_kelp','mushroom_stew','rabbit_stew','beetroot_soup']
+            const food = bot.inventory.items().find(x => FOODS.includes(x.name))
             if (!food) { log('eat: no food'); break }
             await bot.equip(food, 'hand')
             try { clearControls() } catch (_) {}
             const foodBefore = bot.food
-            try { if (typeof bot.consume === 'function') await bot.consume() } catch (e) { log('eat consume err', e.message) }
+            /* speed14: skip bot.consume (hangs); raw use_item below only */
             if (bot.food === foodBefore) {
               try {
                 globalThis.__useSeq = (globalThis.__useSeq || 0) + 1
@@ -886,19 +887,33 @@ async function handle(cmd) {
       log('digup done pos', bot.entity.position.toString())
     }
     else if (cmd.act === 'pillar') {
-      const it = bot.inventory.items().find(i => cmd.item ? i.name === cmd.item : /cobbled_deepslate|oak_log|dirt|stone$|planks/.test(i.name))
-      if (!it) log('pillar: no block in inv')
-      else {
-        await bot.equip(it, 'hand')
-        const below = bot.blockAt(bot.entity.position.offset(0, -1, 0))
-        bot.setControlState('jump', true)
-        await sleep(380)
-        try { await bot.placeBlock(below, new (require('vec3').Vec3)(0, 1, 0)); log('pillar placed', it.name) }
-        catch (e) { log('pillar place err', e.message) }
-        bot.setControlState('jump', false)
-        await sleep(500)
-        log('pillar done pos', bot.entity.position.toString())
-      }
+      const Vec3 = require('vec3').Vec3
+      const n = Math.min(Math.max(cmd.count || 1, 1), 24)
+      let placed = 0, perr = ''
+      try {
+        for (let i = 0; i < n; i++) {
+          if (!bot || !bot.entity) { perr = 'offline'; break }
+          const pref = ['cobbled_deepslate', 'stone', 'dirt', 'grass_block', 'cobblestone', 'oak_planks', 'spruce_planks', 'acacia_planks', 'oak_log', 'spruce_log', 'acacia_log', 'deepslate', 'netherrack']
+          let blk = null
+          for (const nm of pref) { blk = bot.inventory.items().find(x => x.name === nm); if (blk) break }
+          if (!blk) blk = bot.inventory.items().find(x => x.name === 'oak_fence' || /_planks$|_log$/.test(x.name))
+          if (!blk) { perr = 'no placeable block'; break }
+          await bot.equip(blk, 'hand')
+          const feet = bot.entity.position.floored()
+          const below = bot.blockAt(new Vec3(feet.x, feet.y - 1, feet.z))
+          if (!below || below.name === 'air' || below.name === 'cave_air' || below.name === 'void_air') { perr = 'no floor below ' + feet.x + ',' + feet.y + ',' + feet.z; break }
+          const yBefore = bot.entity.position.y
+          bot.setControlState('jump', true)
+          await sleep(330)
+          await Promise.race([bot.placeBlock(below, new Vec3(0, 1, 0)), sleep(6000).then(() => { throw new Error('placetimeout') })])
+          bot.setControlState('jump', false)
+          placed++
+          await sleep(650)
+          if (bot.entity.position.y < yBefore + 0.4) { perr = 'no rise after place #' + placed; break }
+        }
+      } catch (e) { perr = String(e.message || e).slice(0, 160) }
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'pillar', placed, err: perr, pos: bot.entity.position.toString() }) } catch (_) {}
+      log('pillar done placed', placed, 'err', perr)
     }
     else if (cmd.act === 'expandup') {
       const r = cmd.r || 2
@@ -1313,6 +1328,7 @@ async function handle(cmd) {
         if (id == null) { log('craftchain unknown item', nm); return false }
         let table = findTable()
         const recipes = bot.recipesAll(id, 0, table)
+        log('cc dbg', nm, 'id', id, 'nrec', recipes.length, 'table', !!table)
         for (const recipe of recipes) {
           if (recipe.requiresTable && !table) { table = await placeTable(); if (!table) continue }
           const crafts = Math.ceil((n - invCount(nm)) / recipe.result.count)
