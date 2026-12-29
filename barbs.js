@@ -1742,7 +1742,10 @@ async function handle(cmd) {
         const id = idOf(nm)
         if (id == null) { log('craftchain unknown item', nm); return false }
         let table = findTable()
+        if (!table) { for (let wi = 0; wi < 12 && !table; wi++) { await sleep(500); table = findTable() } }
+        if (!table) { table = await placeTable(); ccLog('ensure placed table: ' + (table ? table.position.toString() : 'fail')) }
         const recipes = bot.recipesAll(id, 0, table)
+        try { recipes.sort((ra, rb) => { const sc = (r) => { let s2 = 0; for (const d of (r.delta || [])) { if (d.count >= 0) continue; const inn = nameOf(d.id); if (inn && invCount(inn) >= -d.count) s2++ } return s2 }; return sc(rb) - sc(ra) }) } catch (_) {}
         log('cc dbg', nm, 'id', id, 'nrec', recipes.length, 'table', !!table)
         ccLog('ensure ' + nm + ' n=' + n + ' nrec=' + recipes.length + ' table=' + (table ? table.position.toString() : 'none') + ' depth=' + depth + ' trail=' + trail.join('>'))
         for (const recipe of recipes) {
