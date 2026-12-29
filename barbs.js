@@ -1,0 +1,1100 @@
+const mineflayer = require('mineflayer')
+const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+const fs = require('fs')
+const CMD = './cmd.json'
+const PASSWORD = process.env.BOT_PASS || 'KERVINkupal136'
+
+let bot = null
+let loggedIn = false
+let registered = false
+let lastAuthSend = 0
+let wantMode = 'survival' // flips to 'lifesteal' if Survival transfer kicks us
+let navBusy = false
+let lastCmdTs = -1
+let reconnects = 0
+let spawnedFlag = false
+let connSpawned = false
+let connStart = 0
+let connectTimer = null
+
+const log = (...a) => { const line = new Date().toISOString() + ' ' + a.map(x => (x && typeof x === 'object') ? JSON.stringify(x) : String(x)).join(' '); console.log(line); try { fs.appendFileSync('./barbs.log', line + '\n') } catch (_) {} }
+
+function chatText(n) {
+  if (!n) return ''
+  if (Array.isArray(n)) return n.map(chatText).join('')
+  if (n.type === 'string') return n.value || ''
+  if (n.type === 'list') return chatText(n.value)
+  if (n.type === 'compound') {
+    const v = n.value || {}
+    return chatText(v.text) + chatText(v.extra)
+  }
+  return ''
+}
+function dumpWindow(w) {
+  log('WINDOW:', w.type, 'slots:', w.slots.length)
+  w.slots.forEach((s, i) => {
+    if (!s) return
+    let nm = ''
+    try {
+      const cn = (s.components || []).find(c => c.type === 'custom_name')
+      if (cn) nm = chatText(cn.data)
+    } catch (e) {}
+    log(' slot', i, s.name, 'x' + s.count, nm ? ('"' + nm + '"') : '')
+  })
+}
+function findNamed(name) {
+  if (!bot) return null
+  const p = bot.players[name]
+  if (p && p.entity) return p.entity
+  for (const id in bot.entities) {
+    const e = bot.entities[id]
+    if (e && e.username === name) return e
+  }
+  return null
+}
+
+async function navToMode() {
+  if (!bot || navBusy) return
+  navBusy = true
+  try {
+    const compass = bot.inventory.items().find(i => i.name === 'recovery_compass')
+    if (!compass) { log('nav: no compass (not in lobby?)'); return }
+    await bot.equip(compass, 'hand')
+    await bot.activateItem()
+    await new Promise(r => setTimeout(r, 1000))
+    const w = bot.currentWindow
+    if (!w) { log('nav: menu did not open'); return }
+    const slot = wantMode === 'survival' ? 10 : 11
+    log('nav: clicking slot', slot, 'for', wantMode)
+    await bot.clickWindow(slot, 0, 0)
+  } catch (e) { log('nav err', e.message) }
+  finally { setTimeout(() => { navBusy = false }, 3000) }
+}
+
+async function equipGear() {
+  if (!bot || !spawnedFlag) return
+  try {
+    const put = async (name, dest) => { const it = bot.inventory.items().find(i => i.name === name); if (it) await bot.equip(it, dest) }
+    await put('iron_helmet', 'head'); await put('iron_chestplate', 'torso'); await put('iron_leggings', 'legs'); await put('iron_boots', 'feet')
+    log('autogear done')
+    for (let n = 0; n < 3 && bot.health > 0 && bot.health < 14; n++) {
+      const food = bot.inventory.items().find(x => x.name === 'cooked_beef')
+      if (!food) break
+      await bot.equip(food, 'hand'); await bot.activateItem(); await sleep(1800)
+      try { bot.deactivateItem() } catch (_) {}
+    }
+  } catch (e) { log('equipGear err', e.message) }
+}
+
+function connect() {
+  if (connectTimer) { clearTimeout(connectTimer); connectTimer = null }
+  loggedIn = false
+  registered = false
+  connStart = Date.now()
+  spawnedFlag = false
+  connSpawned = false
+  let transferred = false
+  bot = mineflayer.createBot({
+    host: '216.163.186.109',
+    username: 'barbs',
+    version: '1.21.11',
+    auth: 'offline',
+    brand: 'minecraft'
+  })
+  bot.loadPlugin(pathfinder)
+
+  // ---- packet tap: capture the exact final packets before any silent cut ----
+  tapStats = { inCounts: {}, outCounts: {}, ring: [], lastInAt: 0, lastInName: '', lastKAAt: 0, lastOutAt: 0, lastOutName: '', startedAt: Date.now() }
+  try {
+    const client = bot._client
+    client.on('packet', (data, meta) => {
+      try {
+        const name = (meta && meta.name) || '?'
+        const now = Date.now()
+        tapStats.inCounts[name] = (tapStats.inCounts[name] || 0) + 1
+        tapStats.lastInAt = now; tapStats.lastInName = name
+        if (name === 'keep_alive') tapStats.lastKAAt = now
+        tapStats.ring.push({ t: now, name })
+        if (tapStats.ring.length > 300) tapStats.ring.shift()
+        if (name === 'transfer') log('TRANSFER PACKET', JSON.stringify(data))
+        if (name === 'disconnect' || name === 'kick_disconnect') log('DISCONNECT PACKET', name, JSON.stringify(data).slice(0, 400))
+      } catch (_) {}
+    })
+    const origWrite = client.write.bind(client)
+    client.write = (name, params) => {
+      try { tapStats.outCounts[name] = (tapStats.outCounts[name] || 0) + 1; tapStats.lastOutAt = Date.now(); tapStats.lastOutName = name } catch (_) {}
+      return origWrite(name, params)
+    }
+    client.on('connect', () => { try { if (client.socket) { client.socket.setKeepAlive(true, 10000); client.socket.setNoDelay(true); log('SOCK connected', client.socket.remoteAddress, client.socket.remotePort, 'keepAlive on') } } catch (_) {} })
+  } catch (e) { log('tap setup err', e.message) }
+
+  bot.on('login', () => log('LOGIN'))
+  bot.on('spawn', () => {
+    spawnedFlag = true
+    connSpawned = true
+    try { const q = findNamed('quack'); metUp = !!(q && bot.entity.position.distanceTo(q.position) < 5) } catch (_) {}
+    reconnects = 0
+    if (!bot.inventory.items().some(i => i.name === 'recovery_compass')) wantMode = 'survival'
+    log('SPAWN pos', bot.entity.position.toString(), 'hp', bot.health)
+    try {
+      const mv = new Movements(bot)
+      mv.canDig = false
+      mv.allowSprinting = true
+      mv.maxPathLength = 512
+      bot.pathfinder.setMovements(mv)
+    } catch (e) { log('mv err', e.message) }
+    transferred = false // arrived safely (lobby or backend); kick-after-this is not a transfer failure
+    setTimeout(() => {
+      try {
+        if (bot && spawnedFlag && !bot.inventory.items().some(i => i.name === 'recovery_compass')) equipGear()
+      } catch (e) { log('autogear schedule err', e.message) }
+    }, 3000)
+    // If we land in lobby (compass in inv) and are logged in, head to mode.
+    setTimeout(() => {
+      if (bot && loggedIn && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode()
+    }, 1500)
+  })
+  bot.on('chat', (user, msg) => {
+    log('CHAT <' + user + '>', msg)
+    try {
+      if (user === 'quack' && /^barbs\s+/i.test(msg)) pmCommand(msg.replace(/^barbs\s+/i, ''))
+      else if (user === 'quack' && /^(me|barbs)\]?\s+/i.test(msg)) pmCommand(msg.replace(/^(me|barbs)\]?\s+/i, ''))
+    } catch (_) {}
+  })
+  bot.on('message', (m) => {
+    let t = ''
+    try { t = m.toString(); log('MSG>', t) } catch (e) {}
+    const s = t.toLowerCase()
+    const now = Date.now()
+    // PM commands from quack, e.g. "/msg barbs expand up"
+    try {
+      const bi = s.indexOf('barbs'), qi = s.indexOf('quack')
+      const outgoing = s.includes('messaged') || (bi >= 0 && qi >= 0 && bi < qi && (s.includes('->') || s.includes('»')))
+      const isPm = qi >= 0 && (s.includes('-> me') || s.includes('-> barbs') || bi > qi || s.includes('whisper') || s.includes('»'))
+      if (!outgoing && isPm) {
+        const pats = [/->\s*(?:me|barbs)\]?[ :»-]*([^\]]+)$/i, /barbs\s*(?:»|:|->)\s*(.+)$/, /quack\s*(?:»|:|->)\s*(?:me\]?|barbs\]?)?\s*(.+)$/, /whispers?\s*:?\s*(.+)$/]
+        for (const pat of pats) {
+          const m = t.match(pat)
+          if (m && m[1] && m[1].trim()) { pmCommand(m[1].replace(/\]/g, '').trim()); break }
+        }
+      }
+    } catch (_) {}
+    if (s.includes('successful login')) {
+      loggedIn = true
+      setTimeout(() => { if (bot && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode() }, 800)
+    }
+    if (s.includes('sending you to:')) transferred = true
+    if (s.includes('quack') && s.includes('teleport') && (s.includes('requested') || s.includes('wants'))) {
+      if (now - lastAutoAccept > 10000) {
+        lastAutoAccept = now
+        setTimeout(() => { try { if (bot) { bot.chat('/tpaccept'); log('auto-accept: /tpaccept sent') } } catch (_) {} }, 1200)
+      }
+    }
+    if (s.includes('successful login') || s.includes('successfully log') || s.includes('you are now logged in') || s.includes('already logged in')) loggedIn = true
+    if (!loggedIn && !registered && (s.includes('not registered') || s.includes('please register') || s.includes('/register <'))) {
+      try { bot.chat('/register ' + PASSWORD + ' ' + PASSWORD); registered = true; lastAuthSend = now; log('sent /register') } catch (e) {}
+    } else if (now - lastAuthSend >= 3000) {
+      if (!loggedIn && (s.includes('please, login') || s.includes('please login') || s.includes('/login <password>') || s.includes('login to the server') || s.includes('use /login'))) {
+        try { bot.chat('/login ' + PASSWORD); lastAuthSend = now; log('sent /login') } catch (e) {}
+      } else if (!registered && s.includes('register to the server')) {
+        try { bot.chat('/register ' + PASSWORD + ' ' + PASSWORD); registered = true; lastAuthSend = now; log('sent /register') } catch (e) {}
+      }
+    }
+  })
+  bot.on('kicked', (r) => {
+    log('KICKED', typeof r === 'string' ? r : JSON.stringify(r))
+    if (transferred && wantMode === 'survival') {
+      log('Survival transfer failed once; staying on Survival, retry loop will handle')
+    }
+  })
+  bot.on('error', (e) => log('ERROR', e.message))
+  bot.on('end', (reason) => {
+    const wasSpawned = spawnedFlag
+    log('END reason:', reason || '(none)', 'wasSpawned', wasSpawned, 'connSec', connStart ? Math.round((Date.now() - connStart) / 1000) : '?')
+    try {
+      if (tapStats) {
+        const now = Date.now()
+        const last20 = tapStats.ring.slice(-20).map(p => `${p.name}@-${Math.round((now - p.t) / 1000)}s`).join(' ')
+        log('ENDDUMP lastIn', tapStats.lastInName, '@-' + Math.round((now - tapStats.lastInAt) / 1000) + 's', 'lastKA@-' + (tapStats.lastKAAt ? Math.round((now - tapStats.lastKAAt) / 1000) : '?') + 's', 'lastOut', tapStats.lastOutName, '@-' + Math.round((now - tapStats.lastOutAt) / 1000) + 's')
+        log('ENDDUMP ring20', last20)
+        log('ENDDUMP inCounts', JSON.stringify(tapStats.inCounts))
+        log('ENDDUMP outCounts', JSON.stringify(tapStats.outCounts))
+      }
+    } catch (_) {}
+    spawnedFlag = false
+    reconnects++
+    const delay = wasSpawned ? 15000 : Math.min(20000 + reconnects * 15000, 90000)
+    log('reconnect in ms', delay)
+    if (connectTimer) clearTimeout(connectTimer)
+    connectTimer = setTimeout(connect, delay)
+  })
+  bot.on('death', () => log('DEATH, respawning'))
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+function clearControls() { for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) { try { bot.setControlState(c, false) } catch (_) {} } }
+function pmCommand(rawText) {
+  if (!bot || !bot.entity) return
+  const raw = String(rawText || '').trim()
+  const t = raw.toLowerCase()
+  const now = Date.now()
+  if (['expanding ceiling', 'getting wood', 'following you', 'tpa-ing', 'eating', 'equipping gear', 'dropping half', 'stopped', 'unknown command', 'commands:', 'pos ', 'on my way', 'digging up', 'hi quack', 'anytime', "sorry, i don't know how to"].some(p => t.startsWith(p))) return
+  if (t === lastPmText && now - lastPmAt < 5000) return
+  lastPmText = t; lastPmAt = now
+  log('PMCMD from quack:', raw)
+  const reply = (m) => { try { bot.chat('/msg quack ' + m) } catch (_) {} }
+  const run = (cmd) => { handle(cmd).catch(e => log('PMCMD handle err', e.message)) }
+  const HELP = 'commands: status, wood, follow, come here, tpa, eat, gear, give beef, expand up, dig up, go to x y z, stop, help - or just say it in plain words'
+  const CANT = "sorry, i don't know how to do that yet - say help"
+  const doStop = () => { try { bot.pathfinder.setGoal(null); clearControls() } catch (_) {} reply('stopped') }
+  const numNear = (max) => { const m = t.match(/\d+/); if (!m) return null; const n = parseInt(m[0], 10); return (n >= 1 && n <= max) ? n : null }
+  const parseCoords = () => {
+    const m = t.match(/(-?\d+)\s*,?\s+(-?\d+)\s*,?\s+(-?\d+)/) || t.match(/(-?\d+)\s*,?\s+(-?\d+)/)
+    if (!m) return null
+    const nums = m.slice(1).map(Number)
+    if (nums.some(n => !isFinite(n) || Math.abs(n) > 30000000)) return null
+    if (nums.length === 3) {
+      const [x, y, z] = nums
+      if (y < -70 || y > 340) return { x: nums[0], z: nums[1] }
+      return { x, y, z }
+    }
+    return { x: nums[0], z: nums[1] }
+  }
+  const doIntent = (intent) => {
+    switch (intent) {
+      case 'stop': doStop(); return true
+      case 'status': reply('pos ' + bot.entity.position.toString() + ' hp ' + Math.round(bot.health) + ' inv ' + bot.inventory.items().map(i => i.name + 'x' + i.count).join(', ')); return true
+      case 'help': reply(HELP); return true
+      case 'expand_up': reply('expanding ceiling up one layer'); run({ act: 'expandceil' }); return true
+      case 'dig_up': { const n = numNear(8); reply('digging up' + (n ? ' x' + n : '')); run({ act: 'digup', count: n || 1 }); return true }
+      case 'wood': { const n = numNear(16); reply('getting wood'); run({ act: 'chopn', count: n || 4 }); return true }
+      case 'eat': reply('eating'); run({ act: 'eat' }); return true
+      case 'gear': reply('equipping gear'); run({ act: 'gear' }); return true
+      case 'give': reply('dropping half my beef for you'); run({ act: 'give' }); return true
+      case 'tpa': reply('tpa-ing to you'); try { bot.chat('/tpa quack') } catch (_) {} return true
+      case 'follow': reply('following you'); run({ act: 'follow', name: 'quack', range: 3 }); return true
+      case 'come': {
+        let vis = false
+        try { vis = !!findNamed('quack') } catch (_) {}
+        if (vis) { reply('following you'); run({ act: 'follow', name: 'quack', range: 3 }) }
+        else { reply('tpa-ing to you'); try { bot.chat('/tpa quack') } catch (_) {} }
+        return true
+      }
+      case 'goto': {
+        const c = parseCoords()
+        if (!c) return false
+        reply('on my way to ' + c.x + ' ' + (c.y !== undefined ? c.y + ' ' : '') + c.z)
+        run({ act: 'goto', ax: c.x, ay: c.y, az: c.z, range: 2, timeout: 300 })
+        return true
+      }
+    }
+    return false
+  }
+  // ---- safety first: stop / negation / stay ----
+  if (/\bstop\b/.test(t) || /\bhalt\b/.test(t) || t.includes('cancel') || t.includes('abort') || /^(don'?t|do not|never mind|nevermind|just wait|wait)\b/.test(t) || t.includes('stay here') || t.includes('stay put') || t.includes('stay still')) { doStop(); return }
+  // ---- help ----
+  if (t.includes('help') || t.includes('what can you do') || t.includes('commands')) { doIntent('help'); return }
+  // ---- go to coordinates ----
+  if (/\b(go|goto|head|travel|journey|walk|run|move|come|teleport|get to|take me|bring me)\b/.test(t) && parseCoords()) { if (doIntent('goto')) return }
+  // ---- expand the room upward ----
+  if (t.includes('expand') || t.includes('ceiling') || t.includes('taller') || t.includes('headroom') || t === 'up' || /raise the (roof|ceiling)/.test(t) || /higher (ceiling|room|roof)/.test(t) || /make (it|the room|the ceiling) (taller|higher|bigger)/.test(t)) { doIntent('expand_up'); return }
+  // ---- dig straight up ----
+  if (/dig up|mine up|dig upward|mine upward|dig straight up/.test(t)) { doIntent('dig_up'); return }
+  // ---- give food to sender (verb-led, beats eat) ----
+  if (/\b(give|hand|drop|throw|toss|share|pass)\b/.test(t) && /beef|food|meat|steak|eat/.test(t)) { doIntent('give'); return }
+  // ---- eat ----
+  if (t.includes('eat') || t.includes('hungry') || t.includes('starv') || t.includes('feed yourself') || t.includes('snack')) { doIntent('eat'); return }
+  // ---- bare give triggers (old behavior) ----
+  if (t.includes('half') || t.includes('beef')) { doIntent('give'); return }
+  // ---- come to sender (follow if visible, else tpa) ----
+  if (t.includes('come here') || t.includes('come to me') || t === 'come' || t.includes('get over here')) { doIntent('come'); return }
+  // ---- teleport to sender ----
+  if (t.includes('tpa') || /\btp\b/.test(t) || t.includes('teleport to me') || t.includes('teleport here')) { doIntent('tpa'); return }
+  // ---- follow ----
+  if (t.includes('follow') || t.includes('stick with me') || t.includes('stay close') || t.includes('come with me')) { doIntent('follow'); return }
+  // ---- wood ----
+  if (/wood|chop|timber|lumber/.test(t) || /\btrees?\b/.test(t) || /\blogs?\b/.test(t)) { doIntent('wood'); return }
+  // ---- gear ----
+  if (/gear|equip|armor|armour|get dressed|arm up/.test(t) || /\bwear\b/.test(t)) { doIntent('gear'); return }
+  // ---- status ----
+  if (/status|where are you|how are you|how much|what do you have|inventory|your stuff|health|hunger|position/.test(t) || /\bcoords?\b/.test(t) || t.includes('what are you doing')) { doIntent('status'); return }
+  // ---- smalltalk ----
+  if (/^(hi+|hey+|hello|yo|sup|hiya|good morning|good evening)\b/.test(t)) { reply('hi quack - say help if you need my commands'); return }
+  if (/^(thank|thanks|thx|ty|good job|nice one)\b/.test(t)) { reply('anytime'); return }
+  reply(CANT)
+}
+
+async function gotoOnce(x, y, z, range, timeoutMs) {
+  try {
+    const p = bot.pathfinder.goto(new goals.GoalNear(x, y, z, range))
+    p.catch(() => {})
+    await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('hop timeout')), timeoutMs))])
+    return true
+  } catch (e) {
+    try { bot.pathfinder.setGoal(null) } catch (_) {}
+    clearControls()
+    return false
+  }
+}
+async function equipBestFor(block) {
+  try {
+    const items = bot.inventory.items()
+    let want = null
+    if (/_log$|_wood$|leaves/.test(block.name)) want = items.find(i => i.name.endsWith('_axe'))
+    else if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) want = items.find(i => i.name.endsWith('_pickaxe'))
+    else if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) want = items.find(i => i.name.endsWith('_shovel'))
+    if (!want) want = items.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
+    if (want) await bot.equip(want, 'hand')
+  } catch (e) {}
+}
+async function manualBurst(tx, tz, round) {
+  try {
+    try { bot.pathfinder.setGoal(null) } catch (_) {}
+    clearControls()
+    await sleep(300)
+    const p = bot.entity.position
+    // cliff guard: don't sprint off edges
+    {
+      const dx = tx - p.x, dz = tz - p.z, dl = Math.hypot(dx, dz) || 1
+      const ax = Math.round((dx / dl) * 2), az = Math.round((dz / dl) * 2)
+      const below1 = bot.blockAt(p.offset(ax, -1, az))
+      const below3 = bot.blockAt(p.offset(ax, -3, az))
+      const below5 = bot.blockAt(p.offset(ax, -5, az))
+      const isAir = b => !b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air'
+      if (isAir(below1) && isAir(below3) && isAir(below5)) { log('manualBurst cliff guard, skipping'); return }
+    }
+    await bot.lookAt(p.offset(tx - p.x, 1.6, tz - p.z), true)
+    bot.setControlState('forward', true); bot.setControlState('sprint', true); bot.setControlState('jump', true)
+    if (round > 1) bot.setControlState(round % 2 === 0 ? 'left' : 'right', true)
+    await sleep(1800)
+  } catch (e) {} finally { clearControls() }
+}
+async function digForward(tx, tz) {
+  try {
+    const p = bot.entity.position
+    const fx = Math.abs(tx - p.x) > Math.abs(tz - p.z) ? Math.sign(tx - p.x) : 0
+    const fz = fx === 0 ? Math.sign(tz - p.z) : 0
+    const base = p.offset(fx, 0, fz)
+    for (const dy of [0, 1]) {
+      const b = bot.blockAt(base.offset(0, dy, 0))
+      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && bot.canDigBlock(b)) {
+        await bot.lookAt(b.position.offset(0.5, 0.5, 0.5), true)
+        await equipBestFor(b)
+        await bot.dig(b)
+        log('nav dug', b.name, 'at', b.position.toString())
+        return true
+      }
+    }
+  } catch (e) { log('digForward err', e.message) }
+  return false
+}
+async function escapeStuck() {
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+  let best = null, bestMoved = 0
+  for (const [dx, dz] of dirs) {
+    const p0 = bot.entity.position.clone()
+    await manualBurst(p0.x + dx * 10, p0.z + dz * 10, 2)
+    const moved = bot.entity.position.distanceTo(p0)
+    if (moved > bestMoved) { bestMoved = moved; best = [dx, dz] }
+    if (bestMoved > 3) break
+  }
+  if (best) {
+    const p = bot.entity.position
+    await manualBurst(p.x + best[0] * 14, p.z + best[1] * 14, 2)
+    log('escape moved', bestMoved.toFixed(1), 'dir', best.join(','), 'pos', bot.entity.position.toString())
+  }
+  return bestMoved > 1
+}
+async function navigateTo(tx, ty, tz, opts = {}) {
+  const range = opts.range ?? 2
+  const deadline = Date.now() + (opts.timeout || 180) * 1000
+  const stepLen = opts.step || 18
+  let stuckRounds = 0
+  let hops = 0
+  let zeroStreak = 0
+  while (Date.now() < deadline) {
+    const p = bot.entity.position
+    const d = Math.hypot(tx - p.x, tz - p.z)
+    if (d <= range && Math.abs(ty - p.y) <= (opts.yTol ?? 5)) { log('nav arrived', p.toString()); return true }
+    const ux = (tx - p.x) / (d || 1), uz = (tz - p.z) / (d || 1)
+    const wpLen = Math.min(stepLen, d)
+    const startPos = p.clone()
+    hops++
+    let ok
+    if (d > 24 || opts.manual) {
+      // long distance: manual trek segments (pathfinder stalls beyond loaded chunks)
+      await manualBurst(p.x + ux * wpLen, p.z + uz * wpLen, 1)
+      ok = bot.entity.position.distanceTo(startPos) > 1
+    } else {
+      ok = await gotoOnce(p.x + ux * wpLen, p.y, p.z + uz * wpLen, Math.max(3, range), opts.hopTimeout || 20000)
+    }
+    const moved = bot.entity.position.distanceTo(startPos)
+    if (moved > 2) { stuckRounds = 0; zeroStreak = 0; continue }
+    if (ok && moved > 0.5) continue
+    stuckRounds++
+    log('nav stuck round', stuckRounds, 'hop', hops, 'moved', moved.toFixed(2), 'pos', bot.entity.position.toString())
+    if (stuckRounds >= 2) {
+      await escapeStuck()
+      stuckRounds = 0
+      zeroStreak++
+      if (zeroStreak >= 3) {
+        log('nav FREEZE suspected (zeroStreak', zeroStreak, ') waiting 45s idle')
+        clearControls()
+        await sleep(6000)
+        const fp = bot.entity.position.clone()
+        await manualBurst(tx, tz, 1)
+        if (bot.entity.position.distanceTo(fp) < 0.5) { log('nav FREEZE confirmed, giving up pos', bot.entity.position.toString()); return false }
+        zeroStreak = 0
+      }
+      continue
+    }
+    await manualBurst(tx, tz, stuckRounds)
+  }
+  log('nav timeout pos', bot.entity.position.toString())
+  return false
+}
+function sanitizeItem(it) { try { if (it && !Array.isArray(it.enchantments)) it.enchantments = [] } catch (_) {} }
+async function digRaw(block) {
+  const pos = block.position
+  try {
+    await bot.lookAt(pos.offset(0.5, 0.5, 0.5), true)
+    await equipBestFor(block)
+    sanitizeItem(bot.heldItem)
+    const client = bot._client
+    const hasPick = bot.heldItem && bot.heldItem.name.includes('pickaxe')
+    const waits = /stone|deepslate|obsidian|concrete/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
+    for (const waitMs of waits) {
+      client.write('block_dig', { status: 0, location: pos, face: 1 })
+      const t0 = Date.now()
+      while (Date.now() - t0 < waitMs) { bot.swingArm(); await sleep(170 + Math.random() * 260) }
+      client.write('block_dig', { status: 2, location: pos, face: 1 })
+      await sleep(450)
+      const cur = bot.blockAt(pos)
+      if (!cur || cur.name !== block.name) return true
+    }
+  } catch (e) { log('digRaw err', e.message) }
+  return false
+}
+function isAirBlock(b) { return !b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air' }
+function roomInfo() {
+  if (!bot || !bot.entity) return null
+  const Vec3 = require('vec3').Vec3
+  const p = bot.entity.position
+  let floorY = null
+  for (let dy = 0; dy <= 4; dy++) {
+    const b = bot.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y) - dy, Math.floor(p.z)))
+    if (b && !isAirBlock(b)) { floorY = b.position.y; break }
+  }
+  if (floorY === null) return null
+  const level = floorY + 1
+  const sx = Math.floor(p.x), sz = Math.floor(p.z)
+  const seen = new Set()
+  const cols = []
+  const q = [[sx, sz]]
+  seen.add(sx + ',' + sz)
+  while (q.length) {
+    const [x, z] = q.shift()
+    cols.push([x, z])
+    if (cols.length > 4000) break
+    for (const [nx, nz] of [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
+      const k = nx + ',' + nz
+      if (seen.has(k)) continue
+      if (Math.abs(nx - sx) > 48 || Math.abs(nz - sz) > 48) continue
+      const b = bot.blockAt(new Vec3(nx, level, nz))
+      if (!isAirBlock(b)) continue
+      seen.add(k); q.push([nx, nz])
+    }
+  }
+  const counts = {}
+  const firstY = {}
+  for (const [x, z] of cols) {
+    for (let dy = 1; dy <= 6; dy++) {
+      const b = bot.blockAt(new Vec3(x, level + dy, z))
+      if (b && !isAirBlock(b)) { counts[level + dy] = (counts[level + dy] || 0) + 1; firstY[x + ',' + z] = level + dy; break }
+    }
+  }
+  const sortedYs = Object.keys(counts).map(Number).sort((a, b) => a - b)
+  const targetY = sortedYs.length ? sortedYs[0] : null
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+  for (const [x, z] of cols) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+  }
+  return { cols, level, floorY, targetY, counts, firstY, minX, maxX, minZ, maxZ }
+}
+function logCount() {
+  return bot.inventory.items().filter(i => /_log$|_wood$|planks/.test(i.name)).reduce((s, i) => s + i.count, 0)
+}
+
+async function handle(cmd) {
+  if (!bot) return
+  try {
+    log('CMD', JSON.stringify(cmd))
+    lastCmdRealAt = Date.now()
+    if (cmd.act === 'say') bot.chat(cmd.text)
+    else if (cmd.act === 'goto' || cmd.act === 'nav') {
+      let target = null
+      if (cmd.name) {
+        const e = findNamed(cmd.name)
+        if (e) target = e.position
+        else log('goto: player', cmd.name, 'not visible yet')
+      }
+      if (!target && cmd.ax !== undefined) target = { x: cmd.ax, y: cmd.ay ?? bot.entity.position.y, z: cmd.az }
+      if (!target && cmd.x !== undefined) target = bot.entity.position.offset(cmd.x || 0, 0, cmd.z || 0)
+      if (target) {
+        log('goto ->', target.x, target.y, target.z)
+        const ok = await navigateTo(target.x, target.y, target.z, { range: cmd.range || 2, timeout: cmd.timeout || 180, step: cmd.step || 18 })
+        log('goto done ok=', ok, 'pos', bot.entity.position.toString())
+      }
+    } else if (cmd.act === 'follow') {
+      const e = findNamed(cmd.name)
+      if (e) { log('follow', cmd.name); bot.pathfinder.setGoal(new goals.GoalFollow(e, cmd.range || 3), true) }
+      else log('follow: not visible', cmd.name)
+    } else if (cmd.act === 'stop') bot.pathfinder.setGoal(null)
+    else if (cmd.act === 'chop' || cmd.act === 'chopn') {
+      const names = ['oak_log','birch_log','spruce_log','jungle_log','acacia_log','dark_oak_log','mangrove_log','cherry_log','pale_oak_log','crimson_stem','warped_stem']
+      const want = cmd.act === 'chopn' ? (cmd.count || 4) : 1
+      const dirx = cmd.dirx ?? 1, dirz = cmd.dirz ?? -1
+      let got = 0, fails = 0, attempts = 0
+      while (got < want && attempts < want * 8 + 8) {
+        attempts++
+        const block = bot.findBlock({ matching: (b) => names.includes(b.name), maxDistance: cmd.range || 48 })
+        if (!block) {
+          log('chopn: no log in range, teleport hopping (attempt ' + attempts + ')')
+          try { bot.chat(attempts % 3 === 2 ? '/wild' : '/rtp') } catch (_) {}
+          await sleep(3000)
+          continue
+        }
+        log('chopn block at', block.position.toString(), block.name)
+        await navigateTo(block.position.x, block.position.y, block.position.z, { range: 3.2, timeout: 75 })
+        const b2 = bot.blockAt(block.position)
+        if (!b2 || !names.includes(b2.name)) continue
+        if (bot.entity.position.distanceTo(b2.position) > 4.5) { log('chopn: too far from block, re-approach'); continue }
+        const before = logCount()
+        try {
+          await bot.lookAt(b2.position.offset(0.5, 0.5, 0.5), true)
+          await equipBestFor(b2)
+          sanitizeItem(bot.heldItem)
+          const dp = bot.dig(b2); dp.catch(() => {})
+          await Promise.race([dp, sleep((cmd.digTimeout || 10) * 1000)])
+        } catch (e) {
+          log('chopn dig err, raw fallback:', e.message)
+          await digRaw(b2)
+        }
+        await sleep(350)
+        const after = logCount()
+        if (after > before) {
+          got++; fails = 0
+          log('chopn got', b2.name, 'wood items now', after)
+        } else {
+          fails++
+          log('chopn dig denied/failed at', block.position.toString(), 'fails', fails)
+          if (fails >= 2) {
+            const p = bot.entity.position
+            log('chopn trekking out of protected area')
+            await navigateTo(p.x + dirx * 60, p.y, p.z + dirz * 60, { range: 4, timeout: 120, manual: true })
+            fails = 0
+          }
+        }
+      }
+      log('chopn done got', got, 'inv:', bot.inventory.items().map(i => i.name + 'x' + i.count).join(', '))
+    } else if (cmd.act === 'status') {
+      log('STATUS pos', bot.entity.position.toString(), 'hp', bot.health, 'dim', bot.game.gameMode, 'ping', (function(){try{const pl=bot.players[bot.username]; return pl && pl.ping !== undefined ? pl.ping : '?'}catch(_){return '?'}}()), 'inv', bot.inventory.items().map(i => i.name + 'x' + i.count).join(', '))
+    } else if (cmd.act === 'cmd') bot.chat(cmd.text)
+    else if (cmd.act === 'rclick') { await bot.activateItem(); log('rclick done') }
+    else if (cmd.act === 'eat') {
+      const n = cmd.count || 3
+      for (let i = 0; i < n; i++) {
+        const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
+        if (!food) { log('eat: no food'); break }
+        await bot.equip(food, 'hand')
+        await bot.activateItem()
+        await sleep(1800)
+        try { bot.deactivateItem() } catch (_) {}
+        log('eat: ate', food.name, 'hp', bot.health)
+        await sleep(400)
+        if (bot.health >= 20) break
+      }
+      log('eat done hp', bot.health)
+    }
+    else if (cmd.act === 'gear') { await equipGear(); log('gear done') }
+    else if (cmd.act === 'digup') {
+      const n = cmd.count || 1
+      for (let i = 0; i < n; i++) {
+        const p = bot.entity.position
+        const tp = p.offset(0, cmd.dy || 3, 0)
+        const b = bot.blockAt(tp)
+        if (!b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') { log('digup: air above head'); break }
+        log('digup mining', b.name, 'at', tp.toString())
+        let ok = false
+        try {
+          await bot.lookAt(tp.offset(0.5, 0.5, 0.5), true)
+          await equipBestFor(b)
+          sanitizeItem(bot.heldItem)
+          const dp = bot.dig(b); dp.catch(() => {})
+          await Promise.race([dp, sleep(25000)])
+          const cur = bot.blockAt(tp)
+          ok = !cur || cur.name !== b.name
+          if (!ok) ok = await digRaw(b)
+        } catch (e) { log('digup dig err, raw fallback:', e.message); ok = await digRaw(b) }
+        log('digup result', ok)
+        if (!ok) break
+        await sleep(600)
+      }
+      log('digup done pos', bot.entity.position.toString())
+    }
+    else if (cmd.act === 'pillar') {
+      const it = bot.inventory.items().find(i => cmd.item ? i.name === cmd.item : /cobbled_deepslate|oak_log|dirt|stone$|planks/.test(i.name))
+      if (!it) log('pillar: no block in inv')
+      else {
+        await bot.equip(it, 'hand')
+        const below = bot.blockAt(bot.entity.position.offset(0, -1, 0))
+        bot.setControlState('jump', true)
+        await sleep(380)
+        try { await bot.placeBlock(below, new (require('vec3').Vec3)(0, 1, 0)); log('pillar placed', it.name) }
+        catch (e) { log('pillar place err', e.message) }
+        bot.setControlState('jump', false)
+        await sleep(500)
+        log('pillar done pos', bot.entity.position.toString())
+      }
+    }
+    else if (cmd.act === 'expandup') {
+      const r = cmd.r || 2
+      const ccx = Math.floor(cmd.cx ?? bot.entity.position.x)
+      const ccz = Math.floor(cmd.cz ?? bot.entity.position.z)
+      let mined = 0, tried = 0, skipped = 0
+      for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+        if (!bot || !bot.entity) { log('expandup aborted: offline'); break }
+        lastCmdRealAt = Date.now()
+        const tx = ccx + dx, tz = ccz + dz
+        const fy = Math.floor(bot.entity.position.y)
+        let b = null
+        for (let dy = 2; dy <= 5; dy++) {
+          const cand = bot.blockAt(new (require('vec3').Vec3)(tx, fy + dy, tz))
+          if (cand && cand.name !== 'air' && cand.name !== 'cave_air' && cand.name !== 'void_air') { b = cand; break }
+        }
+        if (!b) { skipped++; continue }
+        tried++
+        if (bot.entity.position.distanceTo(b.position) > 3.4) {
+          await gotoOnce(tx + 0.5, fy, tz + 0.5, 1.4, 8000)
+        }
+        lastCmdRealAt = Date.now()
+        const ok = await digRaw(b)
+        if (ok) mined++
+        log('expandup', tx, tz, ok ? 'OK' : 'FAIL', 'mined', mined)
+        await sleep(250)
+      }
+      log('expandup done mined', mined, 'tried', tried, 'skipped', skipped, 'pos', bot.entity.position.toString())
+    }
+    else if (cmd.act === 'scanroom') {
+      const info = roomInfo()
+      if (!info) log('scanroom failed: no roomInfo')
+      else log('scanroom cols', info.cols.length, 'bounds x', info.minX, info.maxX, 'z', info.minZ, info.maxZ, 'floorY', info.floorY, 'level', info.level, 'ceilingModeY', info.targetY, 'counts', JSON.stringify(info.counts))
+    }
+    else if (cmd.act === 'expandceil') {
+      const info = roomInfo()
+      if (!info || info.targetY === null) { log('expandceil failed: no roomInfo') }
+      else {
+        const Vec3 = require('vec3').Vec3
+        let targetY = info.targetY
+        const level = info.level
+        let cols = info.cols
+        if (cmd.minX !== undefined) {
+          cols = cols.filter(([x, z]) => x >= cmd.minX && x <= cmd.maxX && z >= cmd.minZ && z <= cmd.maxZ)
+          const ys = cols.map(([x, z]) => info.firstY[x + ',' + z]).filter(v => v !== undefined)
+          if (ys.length) targetY = Math.min(...ys)
+        }
+        log('expandceil start cols', cols.length, 'targetY', targetY, 'level', level)
+        const byX = {}
+        for (const [x, z] of cols) { (byX[x] = byX[x] || []).push(z) }
+        const xs = Object.keys(byX).map(Number).sort((a, b) => a - b)
+        let mined = 0, skippedAir = 0, failed = 0, tried = 0
+        outer:
+        for (let xi = 0; xi < xs.length; xi++) {
+          const x = xs[xi]
+          const zs = byX[x].slice().sort((a, b) => xi % 2 === 0 ? a - b : b - a)
+          for (const z of zs) {
+            if (!bot || !bot.entity) { log('expandceil aborted: offline mined', mined); break outer }
+            lastCmdRealAt = Date.now()
+            let b = bot.blockAt(new Vec3(x, targetY, z))
+            if (!b || isAirBlock(b) || b.name === 'bedrock') { skippedAir++; continue }
+            tried++
+            if (bot.entity.position.distanceTo(new Vec3(x + 0.5, targetY + 0.5, z + 0.5)) > 3.4) {
+              await gotoOnce(x + 0.5, level, z + 0.5, 1.4, 8000)
+              if (!bot || !bot.entity) { log('expandceil aborted: offline after goto'); break outer }
+              b = bot.blockAt(new Vec3(x, targetY, z))
+              if (!b || isAirBlock(b)) { skippedAir++; continue }
+            }
+            lastCmdRealAt = Date.now()
+            let ok = false
+            try { ok = await digRaw(b) } catch (e) { log('expandceil dig err', e.message); ok = await digRaw(b) }
+            if (ok) mined++; else failed++
+            if (tried % 10 === 0 || !ok) log('expandceil', x, z, ok ? 'OK' : 'FAIL', 'mined', mined, 'failed', failed)
+            await sleep(200)
+          }
+        }
+        log('expandceil done mined', mined, 'tried', tried, 'skippedAir', skippedAir, 'failed', failed, 'pos', bot && bot.entity ? bot.entity.position.toString() : 'offline')
+      }
+    }
+    else if (cmd.act === 'give') {
+      const food = bot.inventory.items().find(x => x.name === 'cooked_beef') || bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken/.test(x.name))
+      if (!food) log('give: no food in inventory')
+      else {
+        const n = cmd.count || Math.floor(food.count / 2)
+        const q = findNamed('quack')
+        log('give: tossing', n, food.name, 'for quack, quackVisible', !!q)
+        try { if (q) bot.lookAt(q.position.offset(0, 1.2, 0), true) } catch (_) {}
+        const fresh = bot.inventory.items().find(i => i.name === food.name) || food
+        const before = bot.inventory.items().filter(i => i.name === food.name).reduce((s, i) => s + i.count, 0)
+        try {
+          await bot.clickWindow(fresh.slot, 1, 0)
+          await sleep(300)
+          await bot.clickWindow(-999, 0, 0)
+          await sleep(300)
+          try { await bot.closeWindow(bot.currentWindow || bot.inventory) } catch (_) {}
+        } catch (e) { log('give cursor drop err, toss fallback:', e.message); const f2 = bot.inventory.items().find(i => i.name === food.name); if (f2) await bot.toss(f2.type, f2.metadata, n) }
+        log('give dropped approx', before - bot.inventory.items().filter(i => i.name === food.name).reduce((s, i) => s + i.count, 0))
+        const left = bot.inventory.items().filter(i => i.name === food.name).reduce((s, i) => s + i.count, 0)
+        log('give done, food left', left)
+      }
+    }
+    else if (cmd.act === 'toss') {
+      const pat = cmd.item || '_log|_stem|planks'
+      const it = bot.inventory.items().find(i => new RegExp(pat).test(i.name))
+      if (!it) { log('toss: no item matching', pat) }
+      else {
+        const n = cmd.count || 1
+        try {
+          try { await bot.lookAt(bot.entity.position.offset(0, 0.5, -6), true) } catch (_) {}
+          try { bot.setControlState('sprint', true); bot.setControlState('forward', true); log('toss: sprinting while dropping') } catch (_) {}
+          await bot.toss(it.type, it.metadata, n)
+          log('toss tossed', n, it.name, 'for quack - dropped mid-stride')
+          await sleep(1000)
+          clearControls()
+        } catch (e) { log('toss err', e.message) }
+      }
+    }
+    else if (cmd.act === 'menu') {
+      const it = bot.inventory.items().find(i => i.name === cmd.item) || bot.heldItem
+      if (it) await bot.equip(it, 'hand')
+      await bot.activateItem()
+      await new Promise(r => setTimeout(r, 900))
+      const w = bot.currentWindow
+      if (w) dumpWindow(w)
+      else log('menu: no window opened')
+    }
+    else if (cmd.act === 'menuclick') {
+      await bot.clickWindow(cmd.slot, 0, 0)
+      log('menuclick slot', cmd.slot, 'done')
+      await new Promise(r => setTimeout(r, 900))
+      const w = bot.currentWindow
+      if (w) { log('window still open:', w.type); dumpWindow(w) }
+    }
+    else if (cmd.act === 'dumpwin') {
+      const w = bot.currentWindow
+      if (w) dumpWindow(w)
+      else log('dumpwin: no window')
+    }
+    else if (cmd.act === 'closewin') { try { bot.closeWindow(bot.currentWindow) } catch (e) {} log('closed window') }
+    else if (cmd.act === 'walk') {
+      const dx = cmd.dx || 0, dz = cmd.dz || 0
+      const yaw = Math.atan2(-dx, dz)
+      await bot.look(yaw, 0, true)
+      bot.setControlState('forward', true)
+      bot.setControlState('sprint', true)
+      if (cmd.jump) bot.setControlState('jump', true)
+      await new Promise(r => setTimeout(r, cmd.ms || 3000))
+      bot.setControlState('forward', false); bot.setControlState('sprint', false); bot.setControlState('jump', false)
+      log('walk done pos', bot.entity.position.toString())
+    }
+    else if (cmd.act === 'blocks') {
+      const p = bot.entity.position
+      const counts = {}
+      for (let x = -2; x <= 2; x++) for (let y = -1; y <= 3; y++) for (let z = -2; z <= 2; z++) {
+        const b = bot.blockAt(p.offset(x, y, z))
+        if (b) counts[b.name] = (counts[b.name] || 0) + 1
+      }
+      log('BLOCKS around:', JSON.stringify(counts))
+      // what is directly ahead at eye level, various dirs
+      for (const [name, dyaw] of [['ahead',0],['back',Math.PI],['left',Math.PI/2],['right',-Math.PI/2]]) {
+        const dir = new (require('vec3').Vec3)(Math.sin(bot.entity.yaw + dyaw), 0, Math.cos(bot.entity.yaw + dyaw))
+        // note: mineflayer yaw convention handled approximately
+        const b = bot.blockAt(p.offset(Math.round(dir.x*2), 0, Math.round(dir.z*2)))
+        log(' block', name, b ? b.name : '?')
+      }
+    }
+    else if (cmd.act === 'entities') {
+      const me = bot.entity.position
+      const list = Object.values(bot.entities).filter(e => e && e.position && me.distanceTo(e.position) < (cmd.range || 64))
+      list.sort((a, b) => me.distanceTo(a.position) - me.distanceTo(b.position))
+      log('ENTITIES near (' + list.length + '):')
+      for (const e of list.slice(0, 40)) {
+        log(' ent', e.name || e.username || e.type, '|', e.type, '| id', e.id, '| pos', e.position.toString(), '| dist', me.distanceTo(e.position).toFixed(1))
+      }
+    }
+    else if (cmd.act === 'useent') {
+      const e = Object.values(bot.entities).find(x => x && x.id === cmd.id)
+      if (e) { await bot.lookAt(e.position.offset(0, 1.8, 0), true); await bot.activateEntity(e); log('useent', e.id, 'done') }
+      else log('useent: entity', cmd.id, 'not found')
+    }
+    else if (cmd.act === 'eq') {
+      const it = bot.inventory.items().find(i => i.name === cmd.item)
+      if (it) await bot.equip(it, 'hand')
+      log('eq done')
+    }
+    else if (cmd.act === 'mode') { wantMode = cmd.mode; log('wantMode ->', wantMode); navToMode() }
+    else if (cmd.act === 'sense') {
+      const Vec3 = require('vec3').Vec3
+      const p = bot.entity.position
+      const yaw = bot.entity.yaw || 0
+      const ydeg = ((yaw * 180 / Math.PI) % 360 + 360) % 360
+      const compass = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east'][Math.round(ydeg / 45) % 8]
+      log('SENSE pos', p.toString(), 'facing ~' + compass, 'yawDeg', Math.round(ydeg), 'hp', Math.round(bot.health), 'food', bot.food)
+      try { const cb = bot.blockAtCursor(6); log('SENSE lookingAt', cb ? cb.name + ' @ ' + cb.position.toString() : 'nothing in 6m') } catch (e) { log('SENSE lookingAt err', e.message) }
+      const around = {}
+      for (const [nm, dx, dz] of [['N',0,-3],['S',0,3],['E',3,0],['W',-3,0],['NE',2,-2],['NW',-2,-2],['SE',2,2],['SW',-2,2]]) {
+        const b = bot.blockAt(new Vec3(Math.floor(p.x) + dx, Math.floor(p.y) + 1, Math.floor(p.z) + dz))
+        around[nm] = b ? b.name : '?'
+      }
+      log('SENSE around3:', JSON.stringify(around))
+      const ents = Object.values(bot.entities).filter(e => e && e.position && p.distanceTo(e.position) < 40 && e.id !== bot.entity.id)
+      ents.sort((a, b) => p.distanceTo(a.position) - p.distanceTo(b.position))
+      for (const e of ents.slice(0, 8)) {
+        const dx = e.position.x - p.x, dz = e.position.z - p.z
+        log('SENSE ent', e.name || e.username || e.type, e.type, 'dist', p.distanceTo(e.position).toFixed(1), 'dE', dx.toFixed(1), 'dN', (-dz).toFixed(1))
+      }
+    }
+    else if (cmd.act === 'look') {
+      const Vec3 = require('vec3').Vec3
+      const p = bot.entity.position.clone()
+      const yaw = bot.entity.yaw || 0
+      const R = Math.min(Math.max(cmd.range || 8, 3), 14)
+      const sym = (name) => {
+        if (/planks|wood|log|stem/.test(name)) return 'P'
+        if (/leaves/.test(name)) return 'o'
+        if (/water/.test(name)) return 'w'
+        if (/lava|fire/.test(name)) return '!'
+        if (/dirt|farmland|grass_block|mud/.test(name)) return 'd'
+        if (/sand|gravel|clay/.test(name)) return 's'
+        if (/stone|deepslate|obsidian|netherrack|bedrock|cobble|andesite|diorite|granite/.test(name)) return '#'
+        if (/glass/.test(name)) return 'G'
+        if (/torch|lantern|candle/.test(name)) return '*'
+        return '+'
+      }
+      log('LOOK yawDeg', Math.round(((yaw * 180 / Math.PI) % 360 + 360) % 360), 'range', R, '(rows=top..bottom +2..-1, cols=left..right vision)')
+      for (let lvl = 2; lvl >= -1; lvl--) {
+        let row = 'L' + lvl + ' '
+        for (const off of [-0.55, -0.28, 0, 0.28, 0.55]) {
+          const a = yaw + off
+          const dx = Math.sin(a), dz = Math.cos(a)
+          let ch = '.'
+          for (let d = 1; d <= R; d += 0.5) {
+            const bx = Math.floor(p.x + dx * d), by = Math.floor(p.y) + lvl, bz = Math.floor(p.z + dz * d)
+            const b = bot.blockAt(new Vec3(bx, by, bz))
+            if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air') { ch = sym(b.name); break }
+          }
+          row += ch
+        }
+        log('LOOK ' + row)
+      }
+    }
+    else if (cmd.act === 'map') {
+      const Vec3 = require('vec3').Vec3
+      const p = bot.entity.position
+      const R = Math.min(Math.max(cmd.range || 12, 4), 24)
+      const cx = Math.floor(p.x), cy = Math.floor(p.y), cz = Math.floor(p.z)
+      const sym = (name) => {
+        if (/planks/.test(name)) return 'P'
+        if (/log|wood|stem/.test(name)) return 'L'
+        if (/leaves/.test(name)) return 'o'
+        if (/water/.test(name)) return 'w'
+        if (/lava|fire/.test(name)) return '!'
+        if (/dirt|grass_block|farmland|mud/.test(name)) return 'd'
+        if (/sand|gravel|clay/.test(name)) return 's'
+        if (/stone|deepslate|obsidian|netherrack|bedrock|cobble|andesite|diorite|granite/.test(name)) return '#'
+        if (/glass/.test(name)) return 'G'
+        if (/torch|lantern|candle|glowstone|shroomlight/.test(name)) return '*'
+        if (/crafting|smithing|furnace|chest|barrel|anvil|bed/.test(name)) return 'B'
+        return '+'
+      }
+      log('MAPR center ' + cx + ' ' + cy + ' ' + cz + ' R' + R + ' (first row = north, @ = barbs, # = wall at eye level, , = open floor)')
+      for (let dz = -R; dz <= R; dz++) {
+        let row = ''
+        for (let dx = -R; dx <= R; dx++) {
+          if (dx === 0 && dz === 0) { row += '@'; continue }
+          const eye = bot.blockAt(new Vec3(cx + dx, cy + 1, cz + dz))
+          if (eye && eye.name !== 'air' && eye.name !== 'cave_air' && eye.name !== 'void_air') { row += sym(eye.name); continue }
+          const feet = bot.blockAt(new Vec3(cx + dx, cy, cz + dz))
+          if (feet && feet.name !== 'air' && feet.name !== 'cave_air' && feet.name !== 'void_air') { row += ','; continue }
+          const floor = bot.blockAt(new Vec3(cx + dx, cy - 1, cz + dz))
+          row += (floor && floor.name !== 'air' && floor.name !== 'cave_air' && floor.name !== 'void_air') ? '.' : ' '
+        }
+        log('MAP ' + row)
+      }
+    }
+  } catch (e) { log('CMD ERR', e.message) }
+}
+
+setInterval(() => {
+  try {
+    const cmd = JSON.parse(fs.readFileSync(CMD, 'utf8'))
+    if (cmd && cmd.ts !== lastCmdTs) { lastCmdTs = cmd.ts; handle(cmd) }
+  } catch (e) {}
+}, 400)
+
+// remote cmd channel (Render etc.): poll a SillyDev-hosted cmd.json via the files API
+const CMD_POLL_URL = process.env.CMD_POLL_URL || ''
+const CMD_API_KEY = process.env.CMD_API_KEY || ''
+if (CMD_POLL_URL) {
+  setInterval(() => {
+    try {
+      const lib = CMD_POLL_URL.startsWith('https') ? require('https') : require('http')
+      const req = lib.get(CMD_POLL_URL, { headers: { Authorization: 'Bearer ' + CMD_API_KEY } }, res => {
+        let data = ''
+        res.on('data', c => data += c)
+        res.on('end', () => {
+          try {
+            const cmd = JSON.parse(data)
+            if (cmd && cmd.ts !== lastCmdTs) { lastCmdTs = cmd.ts; handle(cmd) }
+          } catch (_) {}
+        })
+      })
+      req.on('error', () => {})
+      req.setTimeout(8000, () => { try { req.destroy() } catch (_) {} })
+    } catch (_) {}
+  }, 3000)
+  log('remote cmd polling enabled')
+}
+
+// stay-connected-forever pack: transfer retry + anti-AFK + stuck watchdog
+setInterval(async () => {
+  try {
+    if (!bot || !spawnedFlag || !bot.entity) return
+    const p = bot.entity.position
+    const inLobby = Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75
+    if (inLobby && loggedIn && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode()
+    if (!loggedIn && !registered && connStart && Date.now() - connStart > 6000 && Date.now() - lastAuthSend > 8000) {
+      try { bot.chat('/login ' + PASSWORD); lastAuthSend = Date.now(); log('proactive /login (no prompt seen)') } catch (_) {}
+    }
+  } catch (_) {}
+}, 10000)
+let afkTick = 0
+let patrolBusy = false
+let metUp = false
+let lastAutoTpa = 0
+let lastAutoAccept = 0
+let lastChatAfk = 0
+let lastCmdRealAt = 0
+let heartbeatN = 0
+let lastPmText = ''
+let lastPmAt = 0
+let tapStats = null
+setInterval(async () => {
+  try {
+    if (!bot || !spawnedFlag || !bot.entity || bot.health <= 0) return
+    afkTick++
+    // auto-eat only (functional; no AFK theater, no global chat)
+    try { if (bot.food <= 15 && !(bot.heldItem && /beef|porkchop|bread|chicken|potato/.test(bot.heldItem.name))) { const f = bot.inventory.items().find(i => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato/.test(i.name)); if (f) bot.equip(f, 'hand').then(() => { bot.activateItem(); setTimeout(() => { try { bot.deactivateItem() } catch (_) {} }, 2000) }).catch(() => {}) } } catch (_) {}
+    // auto-TPA: keep a live request to quack until we're together
+    try {
+      const q = findNamed('quack')
+      if (!metUp && q && bot.entity.position.distanceTo(q.position) < 5) { metUp = true; log('MET UP with quack! stop auto-tpa') }
+      const inSurvival = !bot.inventory.items().some(i => i.name === 'recovery_compass')
+      if (!metUp && inSurvival && Date.now() - lastAutoTpa > 40000) {
+        lastAutoTpa = Date.now()
+        bot.chat('/tpa quack')
+        log('auto-tpa sent to quack')
+      }
+    } catch (_) {}
+    if (afkTick % 10 === 0) log('afk tick', afkTick, 'pos', bot.entity.position.toString())
+  } catch (_) {}
+}, 17000)
+
+setInterval(() => {
+  try {
+    if (tapStats && bot && spawnedFlag) {
+      const now = Date.now()
+      log('TAP inPos', tapStats.inCounts.position || 0, 'inKA', tapStats.inCounts.keep_alive || 0, 'inChat', (tapStats.inCounts.chat || 0) + (tapStats.inCounts.system_chat || 0) + (tapStats.inCounts.player_chat || 0), 'outPos', (tapStats.outCounts.position || 0) + (tapStats.outCounts.position_look || 0), 'outKA', tapStats.outCounts.keep_alive || 0, 'lastIn', tapStats.lastInName + '@-' + Math.round((now - tapStats.lastInAt) / 1000) + 's', 'lastKA@-' + (tapStats.lastKAAt ? Math.round((now - tapStats.lastKAAt) / 1000) : '?') + 's', 'lastOut', tapStats.lastOutName)
+    }
+  } catch (_) {}
+}, 60000)
+
+setInterval(() => {
+  try {
+    if (bot && !connSpawned && !(bot && bot.entity) && !connectTimer && connStart && Date.now() - connStart > 90000) {
+      log('watchdog: stuck 90s never spawned, forcing reconnect')
+      const b = bot; bot = null
+      try { b.quit('watchdog') } catch (_) {}
+      reconnects = 0
+      if (connectTimer) clearTimeout(connectTimer)
+      connectTimer = setTimeout(connect, 2000)
+    }
+  } catch (_) {}
+}, 10000)
+
+log('barbs booting (auto-nav + reconnect)...')
+connect()
+
+// ---- reflex pack: survival instincts written by Arena-me, running in barbs 24/7 ----
+let reflexBusy = false
+let reflexSwim = false
+setInterval(async () => {
+  try {
+    if (!bot || !bot.entity || !spawnedFlag || reflexBusy) return
+    const p = bot.entity.position
+    if (Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75) return // lobby, no reflexes
+    try {
+      const head = bot.blockAt(p.offset(0, 1.6, 0))
+      if (head && head.name === 'water') { if (!reflexSwim) { log('REFLEX swim up (head underwater)'); reflexSwim = true } bot.setControlState('jump', true); return }
+      if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} }
+    } catch (_) {}
+    if (bot.food !== undefined && bot.food <= 13) {
+      reflexBusy = true
+      try { log('REFLEX hungry food=' + bot.food + ' -> eat'); await handle({ act: 'eat', count: 2 }) } catch (e) { log('REFLEX eat err', e.message) }
+      reflexBusy = false
+      return
+    }
+    const hostiles = Object.values(bot.entities).filter(e => e && e.position && e.type === 'hostile' && p.distanceTo(e.position) < 8)
+    if (!hostiles.length) return
+    hostiles.sort((x, y) => p.distanceTo(x.position) - p.distanceTo(y.position))
+    const h = hostiles[0], hd = p.distanceTo(h.position)
+    const nm = (h.name || '').toLowerCase()
+    reflexBusy = true
+    try {
+      if (nm.includes('creeper') && hd < 7) {
+        log('REFLEX flee creeper dist', hd.toFixed(1), '-> away from hostile')
+        await navigateTo(p.x + (p.x - h.position.x) * 3, p.y, p.z + (p.z - h.position.z) * 3, { range: 2, timeout: 30 })
+      } else if (bot.health >= 12 && hd < 3.2 && !nm.includes('creeper')) {
+        log('REFLEX fight', nm, 'dist', hd.toFixed(1))
+        try { const w = bot.inventory.items().find(i => /sword|_axe|pickaxe/.test(i.name)); if (w) await bot.equip(w, 'hand') } catch (_) {}
+        let guard = 0
+        while (guard++ < 40) {
+          if (!bot.entity) break
+          const cur = Object.values(bot.entities).find(e => e && e.id === h.id)
+          if (!cur) break
+          if (p.distanceTo(cur.position) > 4.5) break
+          try { await bot.lookAt(cur.position.offset(0, 0.8, 0), true) } catch (_) {}
+          try { bot.attack(cur) } catch (_) {}
+          await sleep(600)
+        }
+        log('REFLEX fight done vs', nm)
+      } else if (bot.health < 10) {
+        log('REFLEX flee lowhp from', nm, 'dist', hd.toFixed(1), '-> away from hostile')
+        await navigateTo(p.x + (p.x - h.position.x) * 3, p.y, p.z + (p.z - h.position.z) * 3, { range: 2, timeout: 30 })
+      }
+    } catch (e) { log('REFLEX err', e.message) }
+    reflexBusy = false
+  } catch (_) {}
+}, 1000)
+
+// ---- tiny HTTP server + self-ping: keeps free web-app instances from idle-sleep ----
+try {
+  const http = require('http')
+  const port = process.env.PORT || 3000
+  const srv = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('barbs ok') })
+  srv.listen(port, '0.0.0.0', () => log('keepalive http server on', port))
+  const selfUrl = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL || 'https://barbs.fadehost.app/'
+  const pingSelf = () => { try { http.get(selfUrl, r => { r.resume() }).on('error', () => {}) } catch (_) {} }
+  setInterval(pingSelf, 240000)
+  setTimeout(pingSelf, 20000)
+} catch (e) { try { log('http keepalive err', e.message) } catch (_) {} }

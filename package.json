@@ -1,0 +1,20 @@
+{
+  "name": "barbs",
+  "version": "1.0.0",
+  "main": "barbs.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node barbs.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "mineflayer": "^4.39.1",
+    "mineflayer-pathfinder": "^2.4.5"
+  },
+  "engines": {
+    "node": "22.x"
+  }
+}
