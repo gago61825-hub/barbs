@@ -2084,6 +2084,39 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'rawdig2', ok, ms, block: bn, qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-' })
       log('rawdig2', bn, ok, ms)
     }
+    else if (cmd.act === 'puredig') {
+      const Vec3 = require('vec3').Vec3
+      let tp
+      if (cmd.x !== undefined) tp = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
+      else { const p = bot.entity.position; tp = p.offset(0, cmd.dy === undefined ? -1 : cmd.dy, 0) }
+      const b = bot.blockAt(tp)
+      const bn = b ? b.name : '?'
+      let ok = false, digMs = -1
+      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') {
+        try { await bot.lookAt(tp.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+        const client = bot._client
+        let face = 1
+        try { const eye = bot.entity.position.offset(0, 1.62, 0); const fdx = eye.x - (tp.x + 0.5), fdy = eye.y - (tp.y + 0.5), fdz = eye.z - (tp.z + 0.5); if (Math.abs(fdx) >= Math.abs(fdy) && Math.abs(fdx) >= Math.abs(fdz)) face = fdx >= 0 ? 5 : 4; else if (Math.abs(fdz) >= Math.abs(fdy)) face = fdz >= 0 ? 3 : 2; else face = fdy >= 0 ? 1 : 0 } catch (_) {}
+        const t0 = Date.now()
+        for (const waitMs of [3200, 5200, 8500]) {
+          try { bot.swingArm() } catch (_) {}
+          try { client.write('block_dig', { status: 0, location: tp, face }) } catch (_) {}
+          const a0 = Date.now()
+          while (Date.now() - a0 < waitMs) {
+            try { const pc = bot.blockAt(tp); if (pc && pc.name !== bn && Date.now() - a0 > 250) break } catch (_) {}
+            try { bot.swingArm() } catch (_) {}
+            await sleep(130)
+          }
+          try { client.write('block_dig', { status: 2, location: tp, face }) } catch (_) {}
+          await sleep(450)
+          const cur = bot.blockAt(tp)
+          if (!cur || cur.name !== bn) { ok = true; digMs = Date.now() - t0; break }
+        }
+        if (!ok) { const cur = bot.blockAt(tp); ok = !!(cur && cur.name !== bn); if (ok) digMs = Date.now() - t0 }
+      }
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'puredig', ok, ms: digMs, block: bn, target: [tp.x, tp.y, tp.z] })
+      log('puredig', bn, ok, digMs)
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
