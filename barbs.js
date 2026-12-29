@@ -51,6 +51,7 @@ async function rawPlace(refPos, faceVec, expectName) {
   const t0 = Date.now()
   if (!bot || !bot.heldItem) return { acked: false, verified: false, ms: 0, err: 'no held item' }
   const seq = nextSeq()
+  try { await bot.lookAt(refPos.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5), true) } catch (_) {}
   let ackResolve = null
   const ackP = new Promise(r => { ackResolve = r })
   const onAck = (pk) => { if (pk && pk.sequenceId === seq) { try { ackResolve(true) } catch (_) {} } }
@@ -59,7 +60,7 @@ async function rawPlace(refPos, faceVec, expectName) {
   try {
     bot._client.write('block_place', {
       hand: 0, location: refPos, direction: faceToDir(faceVec),
-      cursorX: 0.5 + 0.5 * faceVec.x, cursorY: 0.5 + 0.5 * faceVec.y, cursorZ: 0.5 + 0.5 * faceVec.z,
+      cursorX: 0.5 + 0.49 * faceVec.x, cursorY: 0.5 + 0.49 * faceVec.y, cursorZ: 0.5 + 0.49 * faceVec.z,
       insideBlock: false, worldBorderHit: false, sequence: seq
     })
   } catch (e) {
@@ -1102,7 +1103,8 @@ async function handle(cmd) {
           if (!ref || ref.name === 'air' || ref.name === 'cave_air') res = { ok: false, err: 'no ref block' }
           else {
             const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
-            const rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table')
+            let rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table')
+            if (!rp.verified) { await sleep(350); rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table') }
             const tgt = ref.position.plus(fv)
             let afterN = '?'
             try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
@@ -1126,18 +1128,22 @@ async function handle(cmd) {
           if (!blk) blk = bot.inventory.items().find(x => x.name === 'oak_fence' || /_planks$|_log$/.test(x.name))
           if (!blk) { perr = 'no placeable block'; break }
           await bot.equip(blk, 'hand')
-          const feet = bot.entity.position.floored()
-          const below = bot.blockAt(new Vec3(feet.x, feet.y - 1, feet.z))
-          if (!below || below.name === 'air' || below.name === 'cave_air' || below.name === 'void_air') { perr = 'no floor below ' + feet.x + ',' + feet.y + ',' + feet.z; break }
           const yBefore = bot.entity.position.y
-          bot.setControlState('jump', true)
-          await sleep(200)
-          const rp = await rawPlace(below, new Vec3(0, 1, 0), blk.name)
-          globalThis.__pillarMs = rp.ms || 0
-          await sleep(250)
-          bot.setControlState('jump', false)
-          if (!rp.verified) throw new Error('rawplace unverified ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
-          placed++
+          let lvlOk = false
+          for (let att = 0; att < 3 && !lvlOk; att++) {
+            const feet = bot.entity.position.floored()
+            const below = bot.blockAt(new Vec3(feet.x, feet.y - 1, feet.z))
+            if (!below || below.name === 'air' || below.name === 'cave_air' || below.name === 'void_air') { perr = 'no floor below ' + feet.x + ',' + feet.y + ',' + feet.z; break }
+            bot.setControlState('jump', true)
+            await sleep(180)
+            const rp = await rawPlace(below, new Vec3(0, 1, 0), blk.name)
+            globalThis.__pillarMs = rp.ms || 0
+            await sleep(200)
+            bot.setControlState('jump', false)
+            if (rp.verified) { lvlOk = true; placed++ }
+            else await sleep(450)
+          }
+          if (!lvlOk) { if (!perr) perr = 'place refused after 3 tries'; break }
           await sleep(450)
           if (bot.entity.position.y < yBefore + 0.4) { perr = 'no rise after place #' + placed; break }
         }
