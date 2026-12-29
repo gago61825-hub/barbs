@@ -183,6 +183,7 @@ function connect() {
       mv.allowSprinting = true
       mv.maxPathLength = 512
       bot.pathfinder.setMovements(mv)
+      try { mv.canSprint = true } catch (_) {}
     } catch (e) { log('mv err', e.message) }
     transferred = false // arrived safely (lobby or backend); kick-after-this is not a transfer failure
     setTimeout(() => {
@@ -414,7 +415,7 @@ async function navigateTo(tx, ty, tz, opts = {}) {
       await manualBurst(p.x + ux * wpLen, p.z + uz * wpLen, 1)
       ok = bot.entity.position.distanceTo(startPos) > 1
     } else {
-      ok = await gotoOnce(p.x + ux * wpLen, p.y, p.z + uz * wpLen, Math.max(3, range), opts.hopTimeout || 20000)
+      ok = await gotoOnce(p.x + ux * wpLen, p.y, p.z + uz * wpLen, Math.max(3, range), opts.hopTimeout || 8000)
     }
     const moved = bot.entity.position.distanceTo(startPos)
     if (moved > 2) { stuckRounds = 0; zeroStreak = 0; continue }
@@ -661,15 +662,17 @@ async function handle(cmd) {
             const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
             if (!food) { log('eat: no food'); break }
             await bot.equip(food, 'hand')
+            try { clearControls() } catch (_) {}
             const foodBefore = bot.food
             try { if (typeof bot.consume === 'function') await bot.consume() } catch (e) { log('eat consume err', e.message) }
             if (bot.food === foodBefore) {
               try {
                 globalThis.__useSeq = (globalThis.__useSeq || 0) + 1
                 const t0 = Date.now()
-                while (Date.now() - t0 < 2500) {
-                  try { bot._client.write('use_item', { hand: 0, sequence: globalThis.__useSeq++ }) } catch (_) {}
-                  await sleep(300)
+                while (Date.now() - t0 < 3000) {
+                  try { bot.swingArm() } catch (_) {}
+                  try { bot._client.write('use_item', { hand: 0, sequence: globalThis.__useSeq++ }) } catch (e) { log('eat raw write err', e.message); break }
+                  await sleep(250)
                   if (bot.food > foodBefore) break
                 }
               } catch (e) { log('eat raw err', e.message) }
@@ -735,19 +738,27 @@ async function handle(cmd) {
       const targets = ['iron_ore', 'deepslate_iron_ore', 'diamond_ore', 'deepslate_diamond_ore', 'gold_ore', 'deepslate_gold_ore']
       const rad = cmd.radius || 24, dyMax = 16
       const isAirName = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+      const Vec3 = require('vec3').Vec3
+      const v = new Vec3(base.x, base.y, base.z)
       const ores = {}
       for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
         if (dx * dx + dz * dz > rad * rad) continue
         for (let dy = -dyMax; dy <= dyMax; dy++) {
-          const bb = bot.blockAt(base.offset(dx, dy, dz))
+          v.x = base.x + dx; v.y = base.y + dy; v.z = base.z + dz
+          const bb = bot.blockAt(v)
           if (!bb || !targets.includes(bb.name)) continue
-          const bp = bb.position; let exp = false
-          for (const off of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) { const nb = bot.blockAt(bp.offset(off[0], off[1], off[2])); if (nb && isAirName(nb.name)) { exp = true; break } }
+          const bx = bb.position.x, by = bb.position.y, bz = bb.position.z
+          let exp = false
+          for (const off of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
+            v.x = bx + off[0]; v.y = by + off[1]; v.z = bz + off[2]
+            const nb = bot.blockAt(v)
+            if (nb && isAirName(nb.name)) { exp = true; break }
+          }
           if (!exp) continue
           ores[bb.name] = ores[bb.name] || { n: 0, nearest: null }
           ores[bb.name].n++
           const d = Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz))
-          if (!ores[bb.name].nearest || d < ores[bb.name].nearest.d) ores[bb.name].nearest = { x: bp.x, y: bp.y, z: bp.z, d }
+          if (!ores[bb.name].nearest || d < ores[bb.name].nearest.d) ores[bb.name].nearest = { x: bx, y: by, z: bz, d }
         }
       }
       const out = { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), around, eyeLevel: eyeB ? eyeB.name : '?', ents, ores }
@@ -764,23 +775,27 @@ async function handle(cmd) {
       const counts = {}
       for (const t of targets) found[t] = []
       const isAirName = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+      const Vec3 = require('vec3').Vec3
+      const v = new Vec3(base.x, base.y, base.z)
       for (let dx = -rad; dx <= rad; dx++) for (let dz = -rad; dz <= rad; dz++) {
         if (dx * dx + dz * dz > rad * rad) continue
         for (let dy = -dyMax; dy <= dyMax; dy++) {
-          const b = bot.blockAt(base.offset(dx, dy, dz))
+          v.x = base.x + dx; v.y = base.y + dy; v.z = base.z + dz
+          const b = bot.blockAt(v)
           if (!b || !(b.name in found)) continue
+          const bx = b.position.x, by = b.position.y, bz = b.position.z
           if (exposedOnly) {
-            const bp = b.position
             let exp = false
             for (const off of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
-              const nb = bot.blockAt(bp.offset(off[0], off[1], off[2]))
+              v.x = bx + off[0]; v.y = by + off[1]; v.z = bz + off[2]
+              const nb = bot.blockAt(v)
               if (nb && isAirName(nb.name)) { exp = true; break }
             }
             if (!exp) continue
           }
           counts[b.name] = (counts[b.name] || 0) + 1
           const arr = found[b.name]
-          arr.push({ x: b.position.x, y: b.position.y, z: b.position.z, d: Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz)) })
+          arr.push({ x: bx, y: by, z: bz, d: Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz)) })
           arr.sort((a, c) => a.d - c.d)
           if (arr.length > 4) arr.length = 4
         }
@@ -1134,7 +1149,7 @@ if (CMD_POLL_URL) {
       req.on('error', () => {})
       req.setTimeout(8000, () => { try { req.destroy() } catch (_) {} })
     } catch (_) {}
-  }, 2000)
+  }, 1000)
   log('remote cmd polling enabled')
 }
 
@@ -1274,7 +1289,7 @@ function writeBrainState() {
     brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near })
   } catch (_) {}
 }
-setInterval(writeBrainState, 15000)
+setInterval(writeBrainState, 5000)
 
 setInterval(() => {
   try {
