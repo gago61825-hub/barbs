@@ -607,12 +607,21 @@ async function handle(cmd) {
           await bot.lookAt(target.position.offset(0.5, 0.5, 0.5), true)
           await equipBestFor(target)
           sanitizeItem(bot.heldItem)
-          const dp = bot.dig(target); dp.catch(() => {})
-          await Promise.race([dp, sleep(25000)])
-          const cur = bot.blockAt(target.position)
-          ok = !cur || cur.name !== target.name
-          if (!ok) ok = await digRaw(target)
-        } catch (e) { log('digat dig err:', e.message); try { ok = await digRaw(target) } catch (_) {} }
+          log('digat held', bot.heldItem ? bot.heldItem.name : 'none')
+          const client = bot._client
+          const tpos = target.position.clone()
+          client.write('block_dig', { status: 0, location: tpos, face: 1 })
+          const t0 = Date.now()
+          while (Date.now() - t0 < 18000) {
+            try { await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+            bot.swingArm()
+            await sleep(250)
+            const cur = bot.blockAt(tpos)
+            if (!cur || cur.name !== target.name) { ok = true; break }
+          }
+          try { client.write('block_dig', { status: 2, location: tpos, face: 1 }) } catch (_) {}
+          if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
+        } catch (e) { log('digat dig err:', e.message) }
         log('digat result', ok, target.name)
         if (!ok) break
         got++
