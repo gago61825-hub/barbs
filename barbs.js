@@ -125,6 +125,9 @@ async function rawCraft2x2(recipe, crafts) {
   }
   if (!cells.length) return 0
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
+  const need0 = {}
+  for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
+  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { log('rawcraft: missing ingredient', idS); return 0 } }
   await normalizeInvWindow()
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
@@ -161,7 +164,7 @@ async function rawCraft2x2(recipe, crafts) {
 async function runCmd(cmd) {
   if (inLobbyPos()) { lastCmdTs = -1; if (Date.now() - (globalThis.__lobbyHoldLog || 0) > 20000) { globalThis.__lobbyHoldLog = Date.now(); log('cmd HELD (lobby backend) - waiting for survival') } return }
   const list = Array.isArray(cmd) ? cmd : [cmd]
-  for (let i = 0; i < list.length; i++) { const c = list[i]; globalThis.__curStep = c.act + ' ' + (i + 1) + '/' + list.length; try { writeBrainState() } catch (_) {} try { await handle(c) } catch (_) {} } globalThis.__curStep = ''
+  for (let i = 0; i < list.length; i++) { const c = list[i]; globalThis.__curStep = c.act + ' ' + (i + 1) + '/' + list.length; const w0 = Date.now(); while (inLobbyPos() && Date.now() - w0 < 180000) { if (!globalThis.__gateLogged) { globalThis.__gateLogged = true; log('cmd gate: waiting for survival backend...') } await sleep(250) } globalThis.__gateLogged = false; try { writeBrainState() } catch (_) {} try { await handle(c) } catch (_) {} } globalThis.__curStep = ''
   writeBrainState()
   brainWrite('brainresult.json', { forTs: (list[list.length - 1] && list[list.length - 1].ts) || Date.now(), acts: list.map(c => c.act), doneAt: Date.now() })
 }
