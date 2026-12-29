@@ -80,9 +80,41 @@ async function rawPlace(refPos, faceVec) {
   return { acked: !!acked, verified, ms: Date.now() - t0, seq }
 }
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
+function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, components: [], removeComponents: [] } : null }
+async function syncInvWindow() {
+  return new Promise(res => {
+    let done = false
+    const finish = (v) => { if (!done) { done = true; try { bot.removeListener('setWindowItems:0', h) } catch (_) {} res(v) } }
+    const h = () => finish(true)
+    try { bot.once('setWindowItems:0', h) } catch (_) {}
+    try { bot._client.write('window_click', { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: hsOfItemObj(bot.inventory.selectedItem) }) } catch (_) { finish(false); return }
+    setTimeout(() => finish(false), 2500)
+  })
+}
 async function rawClick(slot, button, cursorClaim) {
-  bot._client.write('window_click', { windowId: 0, stateId: globalThis.__lastStateId || 0, slot, mouseButton: button, mode: 0, changedSlots: [], cursorItem: cursorClaim })
-  await sleep(110)
+  const before = globalThis.__lastStateId || 0
+  bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: 0, changedSlots: [], cursorItem: cursorClaim })
+  const t0 = Date.now()
+  while (Date.now() - t0 < 700) { if ((globalThis.__lastStateId || 0) !== before) return true; await sleep(12) }
+  return (globalThis.__lastStateId || 0) !== before
+}
+function firstEmptyInvSlot() { for (let s = 9; s <= 44; s++) if (!bot.inventory.slots[s]) return s; return -1 }
+async function normalizeInvWindow() {
+  await syncInvWindow()
+  let guard = 0
+  while (bot.inventory.selectedItem && guard++ < 5) {
+    const s = firstEmptyInvSlot(); if (s < 0) break
+    await rawClick(s, 0, null)
+  }
+  for (const gs of [1, 2, 3, 4]) {
+    const it = bot.inventory.slots[gs]
+    if (it) {
+      await rawClick(gs, 0, hsOfItemObj(it))
+      const s2 = firstEmptyInvSlot()
+      if (s2 >= 0) await rawClick(s2, 0, null)
+    }
+  }
+  await syncInvWindow()
 }
 function invSlotOfItemId(id) {
   for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === id) return s }
@@ -101,8 +133,10 @@ async function rawCraft2x2(recipe, crafts) {
   }
   if (!cells.length) return 0
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
+  await normalizeInvWindow()
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
+    const before = invCountById(resultId)
     const need = {}
     for (const c of cells) need[c.id] = (need[c.id] || 0) + c.n
     let okAll = true
@@ -117,16 +151,16 @@ async function rawCraft2x2(recipe, crafts) {
       }
       if (!okAll) break
     }
-    if (!okAll) break
-    await sleep(220)
+    if (!okAll) { await normalizeInvWindow(); break }
+    await sleep(120)
     await rawClick(0, 0, hsClaim(resultId, resultCount))
-    await sleep(160)
-    let dep = -1
-    for (let s = 9; s <= 44; s++) { if (!bot.inventory.slots[s]) { dep = s; break } }
-    if (dep < 0) dep = 9
-    await rawClick(dep, 0, null)
-    await sleep(220)
-    made += resultCount
+    await sleep(120)
+    let dep = firstEmptyInvSlot()
+    if (dep >= 0) await rawClick(dep, 0, null)
+    await syncInvWindow()
+    const gained = invCountById(resultId) - before
+    if (gained > 0) made += gained
+    else { await normalizeInvWindow(); break }
   }
   return made
 }
@@ -672,6 +706,7 @@ async function mineBlocks(cmd) {
         }
         if (!target) { log('digat: no block matching', match); break }
         log('digat mining', target.name, 'at', target.position.toString())
+        if (bot.entity.position.distanceTo(target.position) > 4.2) { try { await gotoOnce(target.position.x, target.position.y, target.position.z, 2, 10000) } catch (_) {} }
         let ok = false
         const tpos = target.position.clone()
         try {
@@ -1021,7 +1056,7 @@ async function handle(cmd) {
           if (!below || below.name === 'air' || below.name === 'cave_air' || below.name === 'void_air') { perr = 'no floor below ' + feet.x + ',' + feet.y + ',' + feet.z; break }
           const yBefore = bot.entity.position.y
           bot.setControlState('jump', true)
-          await sleep(330)
+          await sleep(500)
           const rp = await rawPlace(below, new Vec3(0, 1, 0))
           globalThis.__pillarMs = rp.ms || 0
           if (!rp.verified && !rp.acked) throw new Error('rawplace ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
