@@ -47,7 +47,7 @@ function faceToDir(v) {
   if (v.x === 1) return 5; if (v.x === -1) return 4
   return 1
 }
-async function rawPlace(refPos, faceVec) {
+async function rawPlace(refPos, faceVec, expectName) {
   const t0 = Date.now()
   if (!bot || !bot.heldItem) return { acked: false, verified: false, ms: 0, err: 'no held item' }
   const seq = nextSeq()
@@ -71,9 +71,9 @@ async function rawPlace(refPos, faceVec) {
   let verified = false
   try {
     const target = refPos.plus(faceVec)
-    for (let i = 0; i < 7 && !verified; i++) {
+    for (let i = 0; i < 10 && !verified; i++) {
       const b = bot.blockAt(target)
-      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air') verified = true
+      if (b && (expectName ? b.name === expectName : (b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air'))) verified = true
       else await sleep(60)
     }
   } catch (_) {}
@@ -1102,8 +1102,11 @@ async function handle(cmd) {
           if (!ref || ref.name === 'air' || ref.name === 'cave_air') res = { ok: false, err: 'no ref block' }
           else {
             const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
-            const rp = await rawPlace(ref.position, fv)
-            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '' }
+            const rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table')
+            const tgt = ref.position.plus(fv)
+            let afterN = '?'
+            try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
+            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN }
           }
         } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
       }
@@ -1128,13 +1131,14 @@ async function handle(cmd) {
           if (!below || below.name === 'air' || below.name === 'cave_air' || below.name === 'void_air') { perr = 'no floor below ' + feet.x + ',' + feet.y + ',' + feet.z; break }
           const yBefore = bot.entity.position.y
           bot.setControlState('jump', true)
-          await sleep(500)
-          const rp = await rawPlace(below, new Vec3(0, 1, 0))
+          await sleep(200)
+          const rp = await rawPlace(below, new Vec3(0, 1, 0), blk.name)
           globalThis.__pillarMs = rp.ms || 0
-          if (!rp.verified) throw new Error('rawplace unverified ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
+          await sleep(250)
           bot.setControlState('jump', false)
+          if (!rp.verified) throw new Error('rawplace unverified ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
           placed++
-          await sleep(650)
+          await sleep(450)
           if (bot.entity.position.y < yBefore + 0.4) { perr = 'no rise after place #' + placed; break }
         }
       } catch (e) { perr = String(e.message || e).slice(0, 160) }
