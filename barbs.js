@@ -116,18 +116,128 @@ function snapDbg(tag) {
     globalThis.__craftDbg.push(tag + ' s0=' + s(0) + ' s1=' + s(1) + ' s2=' + s(2) + ' s3=' + s(3) + ' s4=' + s(4) + ' cur=' + (cu ? cu.type + 'x' + cu.count : '-') + ' sid=' + (sidFor(0)))
   } catch (_) {}
 }
-async function clickVerify(slot, button, mode, pred, tries) {
-  tries = tries || 3
-  for (let t = 0; t < tries; t++) {
-    const before = sidFor(0)
-    try { bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null }) } catch (_) { break }
+async function syncWindowW(wid) {
+  return new Promise(res => {
+    let done = false
     const t0 = Date.now()
-    while (Date.now() - t0 < 350) { if ((sidFor(0)) !== before) break; await sleep(12) }
-    await syncInvWindow()
+    let lastAt = t0
+    const finish = (v) => { if (!done) { done = true; try { bot.removeListener('setWindowItems:' + wid, onItems) } catch (_) {} clearInterval(iv); res(v) } }
+    const onItems = () => { lastAt = Date.now() }
+    try { bot.on('setWindowItems:' + wid, onItems) } catch (_) {}
+    const iv = setInterval(() => { if (Date.now() - t0 > 80 && Date.now() - lastAt > 140) finish(true) }, 25)
+    setTimeout(() => finish(false), 3000)
+    try { bot._client.write('window_click', { windowId: wid, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: null }) } catch (_) { finish(false) }
+  })
+}
+function curItemW() { try { const w = bot.currentWindow || bot.inventory; return w.selectedItem || null } catch (_) { return null } }
+async function clickVerify(slot, button, mode, pred, tries, winId) {
+  tries = tries || 3
+  const wid = winId || 0
+  for (let t = 0; t < tries; t++) {
+    const before = sidFor(wid)
+    try { bot._client.write('window_click', { windowId: wid, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null }) } catch (_) { break }
+    const t0 = Date.now()
+    while (Date.now() - t0 < 350) { if (sidFor(wid) !== before) break; await sleep(12) }
+    if (wid) await syncWindowW(wid); else await syncInvWindow()
     try { if (pred()) return true } catch (_) {}
   }
   return false
 }
+function winCountById(win, id) { let n = 0; for (let s = 10; s <= 45 && s < win.slots.length; s++) { const it = win.slots[s]; if (it && it.type === id) n += it.count } return n }
+function firstEmptyWinSlot(win) { for (let s = 10; s <= 45 && s < win.slots.length; s++) if (!win.slots[s]) return s; return -1 }
+async function normalizeWindowW(wid) {
+  const win = bot.currentWindow
+  if (!win || win.id !== wid) return
+  await syncWindowW(wid)
+  for (let i = 0; i < 12; i++) {
+    const gs = [1, 2, 3, 4, 5, 6, 7, 8, 9].find(g => win.slots[g])
+    if (gs === undefined) break
+    await clickVerify(gs, 0, 1, () => !win.slots[gs], 2, wid)
+  }
+  for (let i = 0; i < 10; i++) {
+    if (!curItemW()) break
+    const t = firstEmptyWinSlot(win)
+    if (t < 0) break
+    await clickVerify(t, 0, 0, () => !curItemW(), 2, wid)
+  }
+  await syncWindowW(wid)
+}
+async function rawCraftTable(recipe, crafts, tableBlock) {
+  const ccPush = (m) => { try { if (globalThis.__ccDbg) globalThis.__ccDbg.push(String(m).slice(0, 240)) } catch (_) {} }
+  globalThis.__craftActive = true
+  let made = 0
+  try {
+    let cells = []
+    if (recipe.inShape && recipe.inShape.length) {
+      const h = recipe.inShape.length, w = Math.max(...recipe.inShape.map(r => r.length))
+      if (h > 3 || w > 3) { ccPush('rawCraftTable: shape too big ' + h + 'x' + w); return 0 }
+      recipe.inShape.forEach((row, r) => row.forEach((c, cc) => { if (c && c.id >= 0) cells.push({ slot: 1 + r * 3 + cc, id: c.id, n: (c.count && c.count > 0 ? c.count : 1) }) }))
+    } else if (recipe.ingredients) {
+      let gi = 0
+      for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 9) { cells.push({ slot: 1 + gi, id: ing.id, n: (ing.count && ing.count > 0 ? ing.count : 1) }); gi++ } }
+    }
+    if (!cells.length) { ccPush('rawCraftTable: no cells'); return 0 }
+    const resultId = recipe.result.id, resultCount = recipe.result.count || 1
+    let win = bot.currentWindow
+    if (!win) {
+      try { win = await Promise.race([bot.openBlock(tableBlock), sleep(6000).then(() => null)]) } catch (e) { ccPush('rawCraftTable openBlock err ' + String((e && e.message) || e).slice(0, 140)); return 0 }
+    }
+    if (!win) { ccPush('rawCraftTable: openBlock timeout/none'); return 0 }
+    const wid = win.id
+    ccPush('rawCraftTable open win id=' + wid + ' type=' + win.type + ' cells=' + JSON.stringify(cells) + ' result=' + resultId + 'x' + resultCount)
+    await normalizeWindowW(wid)
+    for (const c of cells) { if (PLANK_IDS.has(c.id) && winCountById(win, c.id) < c.n) { let best = -1, bestN = 0; for (const pid of PLANK_IDS) { const have = winCountById(win, pid); if (have > bestN) { bestN = have; best = pid } } if (best >= 0 && bestN >= c.n) c.id = best } }
+    for (let ci = 0; ci < crafts; ci++) {
+      const before = winCountById(win, resultId)
+      const need = {}
+      for (const c of cells) need[c.id] = (need[c.id] || 0) + c.n
+      let okAll = true
+      for (const idS of Object.keys(need)) { if (winCountById(win, +idS) < need[idS]) { okAll = false; break } }
+      if (!okAll) { ccPush('rawCraftTable: missing ingr ' + JSON.stringify(need)); break }
+      for (const c of cells) {
+        let src = -1
+        for (let s = 10; s <= 45 && s < win.slots.length; s++) { const it = win.slots[s]; if (it && it.type === c.id) { src = s; break } }
+        if (src < 0) { okAll = false; ccPush('rawCraftTable: no source slot for id ' + c.id); break }
+        if (!curItemW()) {
+          const got = await clickVerify(src, 0, 0, () => { const cu = curItemW(); return cu && cu.type === c.id }, 3, wid)
+          if (!got) { okAll = false; ccPush('rawCraftTable: pickup fail src=' + src + ' id=' + c.id); break }
+        }
+        for (let k = 0; k < c.n; k++) {
+          const gc0 = win.slots[c.slot] ? win.slots[c.slot].count : 0
+          const placed = await clickVerify(c.slot, 1, 0, () => { const g = win.slots[c.slot]; return g && g.count > gc0 }, 3, wid)
+          if (!placed) { okAll = false; ccPush('rawCraftTable: place fail cell=' + c.slot); break }
+        }
+        if (!okAll) break
+        if (curItemW()) {
+          let t = -1
+          for (let s = 10; s <= 45 && s < win.slots.length; s++) { const it = win.slots[s]; if (it && it.type === c.id) { t = s; break } }
+          if (t < 0) t = firstEmptyWinSlot(win)
+          if (t >= 0) await clickVerify(t, 0, 0, () => !curItemW(), 3, wid)
+        }
+      }
+      if (!okAll) { await normalizeWindowW(wid); break }
+      let offered = false
+      const tw = Date.now()
+      while (Date.now() - tw < 2200) { const r0 = win.slots[0]; if (r0 && r0.type === resultId) { offered = true; break } await sleep(40) }
+      ccPush('rawCraftTable offered=' + offered + ' s0=' + (win.slots[0] ? win.slots[0].type + 'x' + win.slots[0].count : '-'))
+      if (!offered) { log('rawCraftTable: server offers no result', resultId); await normalizeWindowW(wid); break }
+      await clickVerify(0, 0, 1, () => winCountById(win, resultId) > before, 3, wid)
+      const tg = Date.now()
+      while (Date.now() - tg < 2000) { if (!win.slots[1] && !win.slots[2] && !win.slots[3] && !win.slots[4] && !win.slots[5] && !win.slots[6] && !win.slots[7] && !win.slots[8] && !win.slots[9]) break; await sleep(40) }
+      await syncWindowW(wid)
+      const gained = winCountById(win, resultId) - before
+      ccPush('rawCraftTable craft done gained=' + gained)
+      if (gained > 0) made += gained
+      else { await normalizeWindowW(wid); break }
+    }
+    try { await bot.closeWindow(win) } catch (_) {}
+    await syncInvWindow()
+    return made
+  } finally {
+    globalThis.__craftActive = false
+  }
+}
+
 function firstEmptyInvSlot() { for (let s = 9; s <= 44; s++) if (!bot.inventory.slots[s]) return s; return -1 }
 async function normalizeInvWindow() {
   await syncInvWindow()
@@ -1650,7 +1760,7 @@ async function handle(cmd) {
           if (!ok) continue
           try {
             ccLog('tryRecipe ' + nm + ' reqTable=' + recipe.requiresTable + ' crafts=' + crafts + ' shape=' + JSON.stringify(recipe.inShape ? recipe.inShape.map(r => r.map(c => c ? c.id : -1)) : (recipe.ingredients || []).map(c => c && c.id)) + ' result=' + recipe.result.id + 'x' + recipe.result.count)
-            if (!recipe.requiresTable) { await rawCraft2x2(recipe, crafts) } else { let _done = false; let _err = ''; const _cp = bot.craft(recipe, crafts, table).then(() => { _done = true }).catch(e2 => { _done = true; _err = String((e2 && e2.message) || e2).slice(0, 180) }); await Promise.race([_cp, sleep(25000)]); ccLog('bot.craft done=' + _done + ' err=' + _err + ' have=' + invCount(nm)) }
+            if (!recipe.requiresTable) { await rawCraft2x2(recipe, crafts) } else { const _made = await rawCraftTable(recipe, crafts, table); ccLog('rawCraftTable made=' + _made + ' have=' + invCount(nm)) }
             if (invCount(nm) >= n) return true
           } catch (e) {
             log('craftchain craft err', nm, e.message ? String(e.message).slice(0, 120) : 'err')
