@@ -275,16 +275,21 @@ async function equipHandVerified(wantName) {
   if (s === destSlot) return true
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
-  const got = await clickVerify(s, 0, 0, () => { const cu = curItem(); return cu && cu.type === wantId }, 3)
-  if (!got) return false
-  const placed = await clickVerify(destSlot, 0, 0, () => { const d = bot.inventory.slots[destSlot]; return d && d.type === wantId }, 3)
-  if (!placed) return false
+  try { await bot.clickWindow(s, 0, 0) } catch (_) {}
+  await sleep(250)
+  try { await syncInvWindow() } catch (_) {}
+  const cu = curItem()
+  if (!cu || cu.type !== wantId) return false
+  try { await bot.clickWindow(destSlot, 0, 0) } catch (_) {}
+  await sleep(250)
+  try { await syncInvWindow() } catch (_) {}
+  const dIt = bot.inventory.slots[destSlot]
+  if (!dIt || dIt.type !== wantId) return false
   if (curItem()) {
     let t = prevType >= 0 ? invSlotOfItemId(prevType) : -1
     if (t < 0) t = firstEmptyInvSlot()
-    if (t >= 0) await clickVerify(t, 0, 0, () => !curItem(), 3)
+    if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(250); try { await syncInvWindow() } catch (_) {} }
   }
-  try { await syncInvWindow() } catch (_) {}
   return handType() === wantId
 }
 async function rawCraft2x2(recipe, crafts) {
@@ -662,7 +667,8 @@ async function equipBestFor(block) {
     else if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) want = items.find(i => i.name.endsWith('_pickaxe'))
     else if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) want = items.find(i => i.name.endsWith('_shovel'))
     if (!want) want = items.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
-    if (want) await equipHandVerified(want.name)
+    if (want) return await equipHandVerified(want.name)
+    return false
   } catch (e) {}
 }
 async function manualBurst(tx, tz, round) {
@@ -777,7 +783,9 @@ async function digRaw(block) {
   const pos = block.position
   try {
     await bot.lookAt(pos.offset(0.5, 0.5, 0.5), true)
-    await equipBestFor(block)
+    try { if (curItem()) await normalizeInvWindow() } catch (_) {}
+    let eqOk = await equipBestFor(block)
+    if (!eqOk) { try { await normalizeInvWindow() } catch (_) {} eqOk = await equipBestFor(block) }
     sanitizeItem(bot.heldItem)
     const client = bot._client
     try { await syncInvWindow() } catch (_) {}
