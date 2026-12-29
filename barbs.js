@@ -893,6 +893,7 @@ async function handle(cmd) {
       }
       log('digup done pos', bot.entity.position.toString())
     }
+    else if (cmd.act === 'reflex') { globalThis.__reflexOn = cmd.on !== false; if (!globalThis.__reflexOn) { try { stopMove() } catch (_) {} } log('reflex toggled', globalThis.__reflexOn) }
     else if (cmd.act === 'pillar') {
       const Vec3 = require('vec3').Vec3
       const n = Math.min(Math.max(cmd.count || 1, 1), 24)
@@ -1603,58 +1604,227 @@ setInterval(() => {
 log('barbs booting (auto-nav + reconnect)...')
 connect()
 
-// ---- reflex pack: survival instincts written by Arena-me, running in barbs 24/7 ----
+// ---- reflex pack v2 (speed17): 75ms event-driven survival engine, runs inside barbs (no Arena round-trip) ----
+const RVec3 = require('vec3').Vec3
 let reflexBusy = false
 let reflexSwim = false
-setInterval(async () => {
+let tickRun = false
+let nextSwingAt = 0, nextHopAt = 0, nextFaceAt = 0, strafeSide = 1, nextStrafeAt = 0
+let lastEatTry = 0, lastFallTry = 0, lastProjAt = 0, lastStuckPos = null, lastStuckAt = 0
+function reflLog(name, t0) { const ms = Math.max(1, Math.round(performance.now() - t0)); globalThis.__lastReflex = name + ' ' + ms + 'ms'; log('REFLEX', name, 'in', ms + 'ms') }
+function nearestHostile(maxD) {
   try {
-    if (!bot || !bot.entity || !spawnedFlag || reflexBusy) return
-    const p = bot.entity.position
-    if (Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75) return // lobby, no reflexes
+    const p = bot.entity.position; let best = null, bd = maxD
+    for (const e of Object.values(bot.entities)) {
+      if (!e || !e.position || e === bot.entity || e.type !== 'hostile') continue
+      const d = p.distanceTo(e.position)
+      if (d < bd) { bd = d; best = e }
+    }
+    return best ? { e: best, d: bd } : null
+  } catch (_) { return null }
+}
+function steerToward(tx, ty, tz, sprint) {
+  try { bot.lookAt(new RVec3(tx, ty, tz), true).catch(() => {}) } catch (_) {}
+  try { bot.setControlState('forward', true); bot.setControlState('sprint', !!sprint); bot.setControlState('back', false) } catch (_) {}
+}
+function stopMove() { for (const c of ['forward', 'back', 'left', 'right', 'sprint']) { try { bot.setControlState(c, false) } catch (_) {} } }
+function jumpPulse(ms) { try { bot.setControlState('jump', true); setTimeout(() => { try { bot.setControlState('jump', false) } catch (_) {} }, ms || 280) } catch (_) {} }
+function onHealthEvent() {
+  try {
+    const h = bot.health
+    if (globalThis.__lastHp !== undefined && h < globalThis.__lastHp && globalThis.__reflexOn !== false) {
+      const t0 = performance.now()
+      jumpPulse(320)
+      const nh = nearestHostile(10)
+      if (nh) { const p = bot.entity.position; steerToward(p.x + (p.x - nh.e.position.x) * 2, p.y, p.z + (p.z - nh.e.position.z) * 2, true) }
+      reflLog('dmg-react hp' + globalThis.__lastHp + '->' + h, t0)
+    }
+    globalThis.__lastHp = h
+  } catch (_) {}
+}
+async function reflexEatSeq() {
+  const FOODS = ['bread', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'cooked_cod', 'cooked_salmon', 'baked_potato', 'carrot', 'potato', 'apple', 'melon_slice', 'sweet_berries']
+  const food = bot.inventory.items().find(x => FOODS.includes(x.name))
+  if (!food) { lastEatTry = Date.now(); return }
+  const t0 = performance.now(); const before = bot.food
+  try { await bot.equip(food, 'hand') } catch (_) {}
+  try { await Promise.race([bot.consume(), sleep(7000)]) } catch (_) {}
+  if (bot.food === before) { try { bot.activateItem(); await sleep(2600); try { bot.deactivateItem() } catch (_) {} } catch (_) {} }
+  lastEatTry = Date.now()
+  reflLog('eat ' + food.name + ' food' + before + '->' + bot.food, t0)
+}
+async function reflexTick() {
+  if (tickRun) return
+  tickRun = true
+  try {
+    if (!bot || !bot.entity || !spawnedFlag || globalThis.__reflexOn === false) return
+    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} }
+    if (inLobbyPos()) { if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} } return }
+    const p = bot.entity.position, now = Date.now()
+    const feet = p.floored()
+    // swim up (always)
     try {
       const head = bot.blockAt(p.offset(0, 1.6, 0))
-      if (head && head.name === 'water') { if (!reflexSwim) { log('REFLEX swim up (head underwater)'); reflexSwim = true } bot.setControlState('jump', true); return }
-      if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} }
+      if (head && head.name === 'water') { if (!reflexSwim) { log('REFLEX swim up (head underwater)'); reflexSwim = true } bot.setControlState('jump', true) }
+      else if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} }
     } catch (_) {}
-    if (bot.food !== undefined && bot.food < 0 && Date.now() - (globalThis.__lastReflexEat || 0) > 90000) { /* speed15 reflex-eat disabled until eat proven */
-      globalThis.__lastReflexEat = Date.now()
-      reflexBusy = true
-      try { log('REFLEX hungry food=' + bot.food + ' -> eat'); await handle({ act: 'eat', count: 2 }) } catch (e) { log('REFLEX eat err', e.message) }
-      reflexBusy = false
-      return
-    }
-    const hostiles = Object.values(bot.entities).filter(e => e && e.position && e.type === 'hostile' && p.distanceTo(e.position) < 8)
-    if (!hostiles.length) return
-    hostiles.sort((x, y) => p.distanceTo(x.position) - p.distanceTo(y.position))
-    const h = hostiles[0], hd = p.distanceTo(h.position)
-    const nm = (h.name || '').toLowerCase()
-    reflexBusy = true
+    // fire / lava escape (always)
     try {
-      if (nm.includes('creeper') && hd < 7) {
-        log('REFLEX flee creeper dist', hd.toFixed(1), '-> away from hostile')
-        await navigateTo(p.x + (p.x - h.position.x) * 3, p.y, p.z + (p.z - h.position.z) * 3, { range: 2, timeout: 30 })
-      } else if (bot.health >= 12 && hd < 3.2 && !nm.includes('creeper')) {
-        log('REFLEX fight', nm, 'dist', hd.toFixed(1))
-        try { const w = bot.inventory.items().find(i => /sword|_axe|pickaxe/.test(i.name)); if (w) await bot.equip(w, 'hand') } catch (_) {}
-        let guard = 0
-        while (guard++ < 40) {
-          if (!bot.entity) break
-          const cur = Object.values(bot.entities).find(e => e && e.id === h.id)
-          if (!cur) break
-          if (p.distanceTo(cur.position) > 4.5) break
-          try { await bot.lookAt(cur.position.offset(0, 0.8, 0), true) } catch (_) {}
-          try { bot.attack(cur) } catch (_) {}
-          await sleep(600)
-        }
-        log('REFLEX fight done vs', nm)
-      } else if (bot.health < 10) {
-        log('REFLEX flee lowhp from', nm, 'dist', hd.toFixed(1), '-> away from hostile')
-        await navigateTo(p.x + (p.x - h.position.x) * 3, p.y, p.z + (p.z - h.position.z) * 3, { range: 2, timeout: 30 })
+      const atFeet = bot.blockAt(feet), belowB = bot.blockAt(new RVec3(feet.x, feet.y - 1, feet.z))
+      const hot = b => b && (b.name === 'lava' || b.name === 'fire' || b.name === 'soul_fire')
+      if (hot(atFeet) || hot(belowB)) {
+        const t0 = performance.now()
+        bot.setControlState('jump', true)
+        steerToward(p.x + 4, p.y + 1, p.z + 4, true)
+        reflLog('fire-escape at ' + feet.x + ',' + feet.y + ',' + feet.z, t0)
       }
-    } catch (e) { log('REFLEX err', e.message) }
-    reflexBusy = false
+    } catch (_) {}
+    // fall save (always)
+    try {
+      const vel = bot.entity.velocity
+      if (vel && vel.y < -0.45 && !(bot.blockAt(p.offset(0, 1.6, 0)) || {}).name?.includes('water')) {
+        let drop = 0, hitName = null
+        for (let y = feet.y - 1; y > feet.y - 30; y--) {
+          const b = bot.blockAt(new RVec3(feet.x, y, feet.z))
+          if (!b) continue
+          if (b.name === 'water') { drop = 0; hitName = 'water'; break }
+          if (b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air') { drop = feet.y - y; hitName = b.name; break }
+        }
+        if (hitName && hitName !== 'water' && drop > 4 && now - lastFallTry > 900) {
+          lastFallTry = now
+          const t0 = performance.now()
+          const w = bot.findBlock({ matching: 'water', maxDistance: 18 })
+          if (w) { steerToward(w.position.x + 0.5, w.position.y + 1, w.position.z + 0.5, true); reflLog('fall-save steer-water drop' + drop, t0) }
+          else {
+            const pref = ['cobbled_deepslate', 'dirt', 'stone', 'cobblestone', 'oak_planks', 'acacia_log', 'oak_fence']
+            let blk = null
+            for (const nm of pref) { blk = bot.inventory.items().find(x => x.name === nm); if (blk) break }
+            const ref = bot.blockAt(new RVec3(feet.x, feet.y - 2, feet.z))
+            if (blk && ref && ref.name !== 'air' && ref.name !== 'cave_air') {
+              try {
+                await bot.equip(blk, 'hand')
+                await Promise.race([bot.placeBlock(ref, new RVec3(0, 1, 0)), sleep(1600)])
+                reflLog('fall-save MLG place drop' + drop, t0)
+              } catch (e) { reflLog('fall-save MLG fail ' + String(e.message || e).slice(0, 60), t0) }
+            } else reflLog('fall-save no-option drop' + drop, t0)
+          }
+        }
+      }
+    } catch (_) {}
+    // projectile dodge (always)
+    try {
+      if (now - lastProjAt > 700) {
+        for (const e of Object.values(bot.entities)) {
+          if (!e || !e.position || !e.velocity || e.type !== 'object') continue
+          if (!/arrow|fireball|trident|shulker_bullet|snowball|egg|potion/.test(e.name || '')) continue
+          const v = e.velocity, rel = e.position.minus(p)
+          const vv = v.x * v.x + v.y * v.y + v.z * v.z
+          if (vv < 0.01) continue
+          const t = -(rel.x * v.x + rel.y * v.y + rel.z * v.z) / vv
+          if (t < 0 || t > 0.45) continue
+          const cx = rel.x + v.x * t, cy = rel.y + v.y * t, cz = rel.z + v.z * t
+          if (Math.sqrt(cx * cx + cy * cy + cz * cz) < 1.3) {
+            lastProjAt = now
+            const t0 = performance.now()
+            const side = (strafeSide = -strafeSide) > 0 ? 'left' : 'right'
+            try { bot.setControlState(side, true); setTimeout(() => { try { bot.setControlState(side, false) } catch (_) {} }, 260) } catch (_) {}
+            reflLog('proj-dodge ' + e.name, t0)
+            break
+          }
+        }
+      }
+    } catch (_) {}
+    // stuck-jump while steering (always)
+    try {
+      if (bot.getControlState && bot.getControlState('forward')) {
+        const hs = Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z)
+        if (hs < 0.08) {
+          if (!lastStuckPos || lastStuckPos.distanceTo(p) > 0.5) { lastStuckPos = p.clone(); lastStuckAt = now }
+          else if (now - lastStuckAt > 280) { jumpPulse(300); lastStuckAt = now; lastStuckPos = p.clone() }
+        }
+      }
+    } catch (_) {}
+    // combat micro (always when a hostile is close; overrides task movement)
+    const nh = nearestHostile(16)
+    let inCombat = false
+    if (nh) {
+      const nm = (nh.e.name || '').toLowerCase(), hp = bot.health
+      if (nm.includes('creeper') && nh.d < 9) {
+        inCombat = true
+        if (now >= nextFaceAt) {
+          nextFaceAt = now + 150
+          const p2 = bot.entity.position
+          steerToward(p2.x + (p2.x - nh.e.position.x) * 2, p2.y, p2.z + (p2.z - nh.e.position.z) * 2, true)
+        }
+        if (hp <= 8) lastEatTry = 0 // allow eat after escape
+      } else if (hp <= 8 && nh.d < 10) {
+        inCombat = true
+        if (now >= nextFaceAt) {
+          nextFaceAt = now + 150
+          const p2 = bot.entity.position
+          steerToward(p2.x + (p2.x - nh.e.position.x) * 2, p2.y, p2.z + (p2.z - nh.e.position.z) * 2, true)
+        }
+      } else if (nh.d <= 5) {
+        inCombat = true
+        const hp2 = bot.entity.position
+        if (now >= nextFaceAt) {
+          nextFaceAt = now + 180
+          try { bot.lookAt(nh.e.position.offset(0, 0.8, 0), true).catch(() => {}) } catch (_) {}
+        }
+        if (now >= nextStrafeAt) { nextStrafeAt = now + 700; strafeSide = -strafeSide; try { bot.setControlState('left', strafeSide > 0); bot.setControlState('right', strafeSide < 0) } catch (_) {} }
+        if (nh.d < 3.2 && now >= nextHopAt) { nextHopAt = now + 1100 + Math.random() * 600; jumpPulse(280) }
+        if (nh.d < 4.4 && now >= nextSwingAt) {
+          nextSwingAt = now + 580
+          try {
+            const w = bot.inventory.items().find(i => /sword$|_axe$/.test(i.name)) || bot.inventory.items().find(i => /pickaxe$/.test(i.name))
+            if (w && (!bot.heldItem || bot.heldItem.name !== w.name)) { bot.equip(w, 'hand').catch(() => {}); }
+          } catch (_) {}
+          try { bot.attack(nh.e) } catch (_) {}
+        }
+      }
+      if (inCombat && !reflexBusy && nh.d > 5 && !nm.includes('creeper') && hp > 8) {
+        reflexBusy = true
+        const tgt = nh.e
+        ;(async () => {
+          const t0 = performance.now()
+          try {
+            const w = bot.inventory.items().find(i => /sword$|_axe$/.test(i.name)) || bot.inventory.items().find(i => /pickaxe$/.test(i.name))
+            if (w) await bot.equip(w, 'hand')
+            for (let i = 0; i < 6; i++) {
+              if (!bot.entity || globalThis.__reflexOn === false) break
+              const cur = Object.values(bot.entities).find(e => e && e.id === tgt.id)
+              if (!cur || !cur.position) break
+              const d = bot.entity.position.distanceTo(cur.position)
+              if (d < 4.2) break
+              await navigateTo(cur.position.x, cur.position.y, cur.position.z, { range: 2.5, timeout: 4 })
+            }
+            reflLog('engage ' + (tgt.name || '?'), t0)
+          } catch (_) {}
+          reflexBusy = false
+        })()
+      }
+    }
+    if (!inCombat) {
+      // eat reflex (busy-gated sequence)
+      if (!reflexBusy && (bot.food <= 14 || (bot.health <= 12 && bot.food <= 18)) && now - lastEatTry > 30000) {
+        reflexBusy = true
+        reflexEatSeq().catch(() => {}).finally(() => { reflexBusy = false })
+      } else if (!reflexBusy) {
+        // pickup reflex: loose items within 3m
+        try {
+          const it = Object.values(bot.entities).find(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 3)
+          if (it) {
+            reflexBusy = true
+            const t0 = performance.now()
+            gotoOnce(it.position.x, it.position.y, it.position.z, 0.6, 2600).then(() => { reflLog('pickup', t0) }).catch(() => {}).finally(() => { reflexBusy = false })
+          }
+        } catch (_) {}
+      }
+    }
   } catch (_) {}
-}, 1000)
+  tickRun = false
+}
+setInterval(() => { reflexTick().catch(() => {}) }, 75)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
 let chatRing = []
@@ -1668,7 +1838,7 @@ function writeBrainState() {
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
     } catch (_) {}
-    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', refl: globalThis.__lastReflex || '-', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
   } catch (_) {}
 }
 setInterval(writeBrainState, 5000)
