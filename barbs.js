@@ -452,7 +452,7 @@ async function digRaw(block) {
     sanitizeItem(bot.heldItem)
     const client = bot._client
     const hasPick = bot.heldItem && bot.heldItem.name.includes('pickaxe')
-    const waits = /stone|deepslate|obsidian|concrete/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
+    const waits = /ancient_debris|obsidian/.test(block.name) ? (hasPick ? [9800, 15000, 20000] : [20000, 28000]) : /stone|deepslate|concrete/.test(block.name) ? (hasPick ? [2700, 4500, 7000] : [7500, 10000, 14000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1200, 2400, 4200] : [800, 1700, 3200]
     for (const waitMs of waits) {
       try { bot.swingArm() } catch (_) {}
           await sleep(120)
@@ -466,7 +466,7 @@ async function digRaw(block) {
           } catch (_) {}
           client.write('block_dig', { status: 0, location: pos, face })
       const t0 = Date.now()
-      while (Date.now() - t0 < waitMs) { bot.swingArm(); await sleep(170 + Math.random() * 260) }
+      while (Date.now() - t0 < waitMs) { try { const pc = bot.blockAt(pos); if (pc && pc.name !== block.name && Date.now() - t0 > 350) break } catch (_) {} bot.swingArm(); await sleep(150 + Math.random() * 220) }
       client.write('block_dig', { status: 2, location: pos, face })
       await sleep(450)
       const cur = bot.blockAt(pos)
@@ -1121,6 +1121,106 @@ async function handle(cmd) {
         }
         log('LOOK ' + row)
       }
+    }
+    else if (cmd.act === 'dump') {
+      const Vec3 = require('vec3').Vec3
+      const R = Math.min(Math.max(cmd.radius || 8, 2), 16)
+      const base = bot.entity.position.floored()
+      const solids = {}
+      const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+      for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) for (let dy = -4; dy <= 5; dy++) {
+        const b = bot.blockAt(new Vec3(base.x + dx, base.y + dy, base.z + dz))
+        if (b && !isAirN(b.name)) { (solids[b.name] = solids[b.name] || []).push([b.position.x, b.position.y, b.position.z]) }
+      }
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'dump', pos: [base.x, base.y, base.z], radius: R, solids })
+      log('dump done solidtypes', Object.keys(solids).length, 'center', base.toString())
+    }
+    else if (cmd.act === 'digpos') {
+      const Vec3 = require('vec3').Vec3
+      const tp = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
+      const b = bot.blockAt(tp)
+      let ok = false, nm = b ? b.name : '?'
+      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') ok = await digRaw(b)
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'digpos', target: [tp.x, tp.y, tp.z], name: nm, ok, pos: bot.entity.position.toString() })
+      log('digpos', tp.toString(), nm, ok)
+    }
+    else if (cmd.act === 'tunnel') {
+      const Vec3 = require('vec3').Vec3
+      let tdx = cmd.dx || 0, tdz = cmd.dz || 0
+      if (cmd.dir === 'west') { tdx = -1; tdz = 0 } else if (cmd.dir === 'east') { tdx = 1; tdz = 0 }
+      else if (cmd.dir === 'north') { tdx = 0; tdz = -1 } else if (cmd.dir === 'south') { tdx = 0; tdz = 1 }
+      const len = Math.min(cmd.len || 20, 600)
+      const targets = cmd.targets || ['ancient_debris']
+      const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+      const tstart = bot.entity.position.clone()
+      const t0inv = {}
+      try { for (const i of bot.inventory.items()) t0inv[i.name] = (t0inv[i.name] || 0) + i.count } catch (_) {}
+      let dugSteps = 0, oresMined = 0, aborted = ''
+      const failedOre = new Set()
+      const walkDir = async (wx, wz, ms) => {
+        try {
+          const p = bot.entity.position
+          await bot.lookAt(p.offset(wx * 3, 1.4, wz * 3), true)
+          bot.setControlState('forward', true)
+          await sleep(ms)
+        } catch (_) {} finally { try { bot.setControlState('forward', false) } catch (_) {} }
+      }
+      for (let step = 0; step < len; step++) {
+        if (!bot || !bot.entity) { aborted = 'offline'; break }
+        lastCmdRealAt = Date.now()
+        const bp = bot.entity.position.floored()
+        let foundOre = null
+        scanloop:
+        for (let ox = -2; ox <= 2; ox++) for (let oz = -2; oz <= 2; oz++) for (let oy = -1; oy <= 2; oy++) {
+          const cand = bot.blockAt(new Vec3(bp.x + ox, bp.y + oy, bp.z + oz))
+          if (cand && targets.includes(cand.name)) {
+            const key = cand.position.x + ',' + cand.position.y + ',' + cand.position.z
+            if (!failedOre.has(key)) { foundOre = cand; break scanloop }
+          }
+        }
+        if (foundOre) {
+          const ok = await digRaw(foundOre)
+          log('TUNNEL ore', foundOre.name, 'at', foundOre.position.toString(), ok ? 'MINED' : 'FAIL')
+          if (ok) {
+            oresMined++
+            const op = foundOre.position
+            const pnow = bot.entity.position
+            const hx = Math.sign(op.x - Math.floor(pnow.x)), hz = Math.sign(op.z - Math.floor(pnow.z))
+            if (hx || hz) { await walkDir(hx, hz, 420); await sleep(250); await walkDir(-hx, -hz, 420) }
+            await sleep(200)
+          } else {
+            failedOre.add(foundOre.position.x + ',' + foundOre.position.y + ',' + foundOre.position.z)
+          }
+          try { writeBrainState() } catch (_) {}
+          continue
+        }
+        const aheadBase = new Vec3(bp.x + tdx, bp.y, bp.z + tdz)
+        const belowAhead = bot.blockAt(aheadBase.offset(0, -1, 0))
+        if (!belowAhead || isAirN(belowAhead.name)) { aborted = 'hole ahead at ' + aheadBase.toString(); break }
+        let blocked = false
+        for (const dy of [0, 1]) {
+          const b = bot.blockAt(new Vec3(aheadBase.x, aheadBase.y + dy, aheadBase.z))
+          if (b && !isAirN(b.name)) {
+            if (b.name === 'bedrock') { aborted = 'bedrock ahead'; blocked = true; break }
+            if (/lava|fire|_flame|water/.test(b.name)) { aborted = 'fluid/fire ahead ' + b.name; blocked = true; break }
+            const ok = await digRaw(b)
+            log('TUNNEL dig', b.name, 'at', b.position.toString(), ok)
+            if (!ok) { aborted = 'dig failed ' + b.name + ' at ' + b.position.toString(); blocked = true; break }
+            await sleep(120)
+          }
+        }
+        if (blocked) break
+        await walkDir(tdx, tdz, 380)
+        await sleep(100)
+        dugSteps++
+        if (step % 5 === 0) { try { writeBrainState() } catch (_) {}; log('TUNNEL step', step, 'pos', bot.entity.position.toString()) }
+        if (bot.health <= 6) { aborted = 'low hp ' + Math.round(bot.health); break }
+      }
+      try { clearControls() } catch (_) {}
+      const t1inv = {}
+      try { for (const i of bot.inventory.items()) t1inv[i.name] = (t1inv[i.name] || 0) + i.count } catch (_) {}
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'tunnel', aborted, dugSteps, oresMined, start: tstart.toString(), end: bot && bot.entity ? bot.entity.position.toString() : 'offline', invBefore: t0inv, invAfter: t1inv })
+      log('TUNNEL DONE aborted', aborted || 'none', 'steps', dugSteps, 'ores', oresMined, 'pos', bot && bot.entity ? bot.entity.position.toString() : 'offline')
     }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
