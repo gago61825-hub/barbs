@@ -558,7 +558,7 @@ async function mineBlocks(cmd) {
           const client = bot._client
           client.write('block_dig', { status: 0, location: tpos, face: 1 })
           const t0 = Date.now()
-          while (Date.now() - t0 < 18000) {
+          while (Date.now() - t0 < 7000) {
             try { await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true) } catch (_) {}
             bot.swingArm()
             await sleep(250)
@@ -569,7 +569,19 @@ async function mineBlocks(cmd) {
           if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
         } catch (e) { log('digat dig err:', e.message) }
         log('digat result', ok, target.name)
-        if (!ok) { blacklist.add(bkey(target)); continue }
+        if (!ok) {
+          blacklist.add(bkey(target))
+          try {
+            const bb2 = bot.entity.position.floored()
+            let moved = false
+            outer: for (let mx = -3; mx <= 3 && !moved; mx++) for (let mz = -3; mz <= 3 && !moved; mz++) {
+              const c = bot.blockAt(bb2.offset(mx, 0, mz))
+              if (c && (c.name === 'air' || c.name === 'cave_air')) { await gotoOnce(bb2.x + mx, bb2.y, bb2.z + mz, 0, 3000); moved = true }
+            }
+            if (moved) blacklist.clear()
+          } catch (_) {}
+          continue
+        }
         got++
         try { const hasItem = Object.values(bot.entities).some(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 3.5); if (hasItem) await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 3000) } catch (_) {}
         await sleep(300)
