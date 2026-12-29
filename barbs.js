@@ -79,6 +79,7 @@ async function rawPlace(refPos, faceVec) {
   } catch (_) {}
   return { acked: !!acked, verified, ms: Date.now() - t0, seq }
 }
+const PLANK_IDS = new Set([36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47])
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
 function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, components: [], removeComponents: [] } : null }
 async function syncInvWindow() {
@@ -156,10 +157,11 @@ async function rawCraft2x2(recipe, crafts) {
   snapDbg('enter cells=' + JSON.stringify(cells) + ' result=' + (recipe.result ? recipe.result.id + 'x' + (recipe.result.count || 1) : '?') + ' crafts=' + crafts + ' inShape=' + (recipe.inShape ? JSON.stringify(recipe.inShape.length) : '-') + ' ingr=' + (recipe.ingredients ? recipe.ingredients.length : '-'))
   if (!cells.length) { snapDbg('FAIL no cells'); return 0 }
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
-  const need0 = {}
-  for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
   await normalizeInvWindow()
   snapDbg('afterNormalize')
+  for (const c of cells) { if (PLANK_IDS.has(c.id) && invCountById(c.id) < c.n) { let best = -1, bestN = 0; for (const pid of PLANK_IDS) { const have = invCountById(pid); if (have > bestN) { bestN = have; best = pid } } if (best >= 0 && bestN >= c.n) c.id = best } }
+  const need0 = {}
+  for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
   for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
