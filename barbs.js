@@ -10,6 +10,7 @@ let registered = false
 let lastAuthSend = 0
 let wantMode = 'survival' // flips to 'lifesteal' if Survival transfer kicks us
 let navBusy = false
+let navBusySince = 0
 let lastCmdTs = -1
 let reconnects = 0
 let spawnedFlag = false
@@ -17,6 +18,8 @@ let connSpawned = false
 let connStart = 0
 let connectTimer = null
 
+process.on('uncaughtException', e => { try { console.log('UNCAUGHT ' + (e && e.message)) } catch (_) {} })
+process.on('unhandledRejection', e => { try { console.log('UNHANDLED ' + (e && e.message)) } catch (_) {} })
 const log = (...a) => { const line = new Date().toISOString() + ' ' + a.map(x => (x && typeof x === 'object') ? JSON.stringify(x) : String(x)).join(' '); console.log(line); try { fs.appendFileSync('./barbs.log', line + '\n') } catch (_) {} }
 
 function brainWrite(file, obj) {
@@ -36,7 +39,7 @@ function brainWrite(file, obj) {
 }
 async function runCmd(cmd) {
   const list = Array.isArray(cmd) ? cmd : [cmd]
-  for (const c of list) { try { await handle(c) } catch (_) {} }
+  for (let i = 0; i < list.length; i++) { const c = list[i]; globalThis.__curStep = c.act + ' ' + (i + 1) + '/' + list.length; try { writeBrainState() } catch (_) {} try { await handle(c) } catch (_) {} } globalThis.__curStep = ''
   writeBrainState()
   brainWrite('brainresult.json', { forTs: (list[list.length - 1] && list[list.length - 1].ts) || Date.now(), acts: list.map(c => c.act), doneAt: Date.now() })
 }
@@ -79,13 +82,13 @@ async function silvaGoSurvival() {
   if (!bot || navBusy) return
   if (Date.now() - silvaLastTry < 20000) return
   silvaLastTry = Date.now()
-  navBusy = true
+  navBusy = true; navBusySince = Date.now()
   try {
     if (bot.inventory.items().some(i => i.name === 'clock')) { log('cp: /server survival_smp'); bot.chat('/server survival_smp'); return }
     const sugar = bot.inventory.items().find(i => i.name === 'sugar')
     if (!sugar) return
-    await bot.equip(sugar, 'hand')
-    await bot.activateItem()
+    await Promise.race([bot.equip(sugar, 'hand'), sleep(8000)])
+    await Promise.race([bot.activateItem(), sleep(8000)])
     await new Promise(r => setTimeout(r, 1200))
     const w = bot.currentWindow
     if (!w) { log('silva: sugar menu did not open'); return }
@@ -96,7 +99,7 @@ async function silvaGoSurvival() {
 }
 async function navToMode() {
   if (!bot || navBusy) return
-  navBusy = true
+  navBusy = true; navBusySince = Date.now()
   try {
     const compass = bot.inventory.items().find(i => i.name === 'recovery_compass')
     if (!compass) { log('nav: no compass (not in lobby?)'); return }
@@ -1229,6 +1232,198 @@ async function handle(cmd) {
       try { writeBrainState() } catch (_) {}
       log('chatcmd done', cmd.text)
     }
+    else if (cmd.act === 'players') {
+      const pl = {}
+      try { for (const u of Object.keys(bot.players || {})) { const pp = bot.players[u]; pl[u] = pp ? pp.ping : -1 } } catch (_) {}
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'players', pos: bot.entity.position.toString(), players: pl })
+      log('players', Object.keys(pl).join(','))
+    }
+    else if (cmd.act === 'gather') {
+      const gradius = Math.min(cmd.radius || 16, 64)
+      const gmax = Math.min(cmd.maxItems || 64, 256)
+      const invTotal = () => { let n = 0; try { for (const i of bot.inventory.items()) n += i.count } catch (_) {} return n }
+      const gbefore = invTotal()
+      for (let k = 0; k < gmax; k++) {
+        if (!bot.entity) break
+        const items = Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) <= gradius)
+        if (!items.length) break
+        items.sort((a2, b2) => bot.entity.position.distanceTo(a2.position) - bot.entity.position.distanceTo(b2.position))
+        const tit = items[0]
+        await gotoOnce(tit.position.x, tit.position.y, tit.position.z, 0, 3000)
+        await sleep(350)
+        if (k % 8 === 0) try { writeBrainState() } catch (_) {}
+      }
+      const gafter = invTotal()
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'gather', before: gbefore, after: gafter, gained: gafter - gbefore })
+      log('gather before', gbefore, 'after', gafter)
+    }
+    else if (cmd.act === 'mineblock') {
+      await mineBlocks(cmd)
+      await handle({ act: 'gather', radius: 8, maxItems: 32 })
+      try { writeBrainState() } catch (_) {}
+      log('mineblock done')
+    }
+    else if (cmd.act === 'craftchain') {
+      const mcData = require('minecraft-data')(bot.version)
+      const wantItem = cmd.item, wantCount = Math.min(cmd.count || 1, 64)
+      const invCount = (nm) => { let n = 0; try { for (const i of bot.inventory.items()) if (i.name === nm) n += i.count } catch (_) {} return n }
+      const idOf = (nm) => { const it = mcData.itemsByName[nm]; return it ? it.id : null }
+      const nameOf = (id) => { const it = mcData.itemsById[id]; return it ? it.name : null }
+      const findTable = () => { try { return bot.findBlock({ matching: (b) => b && b.name === 'crafting_table', maxDistance: 24 }) } catch (_) { return null } }
+      const placeTable = async () => {
+        const it = bot.inventory.items().find(i => i.name === 'crafting_table')
+        if (!it) return null
+        try {
+          await bot.equip(it, 'hand')
+          const p = bot.entity.position.floored()
+          const Vec3 = require('vec3').Vec3
+          const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
+          for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1]]) {
+            const below = bot.blockAt(new Vec3(p.x + dx, p.y - 1, p.z + dz))
+            const at = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz))
+            if (below && at && !isAirN(below.name) && isAirN(at.name)) {
+              await bot.placeBlock(below, new Vec3(0, 1, 0))
+              await sleep(400)
+              const t = bot.findBlock({ matching: (b) => b && b.name === 'crafting_table', maxDistance: 6 })
+              if (t) return t
+            }
+          }
+        } catch (e) { log('craftchain placeTable err', e.message) }
+        return null
+      }
+      const ensure = async (nm, n, depth, trail) => {
+        if (invCount(nm) >= n) return true
+        if (depth > 6 || trail.includes(nm)) { log('craftchain stuck cycle/depth', nm); return false }
+        const id = idOf(nm)
+        if (id == null) { log('craftchain unknown item', nm); return false }
+        let table = findTable()
+        const recipes = bot.recipesAll(id, 0, table)
+        for (const recipe of recipes) {
+          if (recipe.requiresTable && !table) { table = await placeTable(); if (!table) continue }
+          const crafts = Math.ceil((n - invCount(nm)) / recipe.result.count)
+          let ok = true
+          for (const d of recipe.delta) {
+            if (d.count >= 0) continue
+            const ingName = nameOf(d.id)
+            if (!ingName) { ok = false; break }
+            if (invCount(ingName) < -d.count * crafts) {
+              if (!(await ensure(ingName, -d.count * crafts, depth + 1, trail.concat(nm)))) { ok = false; break }
+            }
+          }
+          if (!ok) continue
+          try {
+            await Promise.race([bot.craft(recipe, crafts, recipe.requiresTable ? table : null), sleep(90000)])
+            if (invCount(nm) >= n) return true
+          } catch (e) {
+            log('craftchain craft err', nm, e.message ? String(e.message).slice(0, 120) : 'err')
+            try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow) } catch (_) {}
+          }
+        }
+        return invCount(nm) >= n
+      }
+      const cok = await ensure(wantItem, wantCount, 0, [])
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'craftchain', item: wantItem, want: wantCount, have: invCount(wantItem), ok: cok })
+      log('craftchain', wantItem, 'want', wantCount, 'have', invCount(wantItem), 'ok', cok)
+    }
+    else if (cmd.act === 'smelt') {
+      const inputName = cmd.input, wantS = Math.min(cmd.count || 1, 256)
+      const outName = cmd.output || null
+      const invCount = (nm) => { let c = 0; try { for (const i of bot.inventory.items()) if (!nm || i.name === nm) c += i.count } catch (_) {} return c }
+      const out0 = outName ? invCount(outName) : 0
+      const sblock = bot.findBlock({ matching: (b) => b && (b.name === 'furnace' || b.name === 'blast_furnace' || b.name === 'smoker'), maxDistance: 24 })
+      if (!sblock) {
+        log('smelt: no furnace found')
+        brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: false, err: 'no furnace' })
+      } else {
+        await gotoOnce(sblock.position.x + 0.5, sblock.position.y, sblock.position.z + 0.5, 2, 12000)
+        const w = await Promise.race([bot.openBlock(sblock), sleep(15000)])
+        const contSlot = (it) => { try { return w.inventoryStart + (it.slot - 9) } catch (_) { return -1 } }
+        const fuels = ['coal', 'charcoal', 'lava_bucket', 'coal_block', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'oak_log', 'spruce_log', 'stick']
+        let selapsed = 0
+        try {
+          while (selapsed < 180000) {
+            if (!bot.currentWindow) break
+            if (w.slots[2]) { try { await Promise.race([bot.putAway(2), sleep(8000)]) } catch (_) {} }
+            if (outName && invCount(outName) - out0 >= wantS) break
+            if (!w.slots[0]) {
+              const inp = bot.inventory.items().find(i => i.name === inputName)
+              if (!inp) break
+              try { await Promise.race([bot.moveSlotItem(contSlot(inp), 0), sleep(10000)]) } catch (e) { log('smelt putInput err', e.message) }
+            }
+            if (!w.slots[1]) {
+              const fu = bot.inventory.items().find(i => fuels.includes(i.name))
+              if (!fu) { log('smelt: no fuel in inventory'); break }
+              try { await Promise.race([bot.moveSlotItem(contSlot(fu), 1), sleep(10000)]) } catch (e) { log('smelt putFuel err', e.message) }
+            }
+            await sleep(1200); selapsed += 1200
+            if (outName && invCount(outName) - out0 >= wantS) break
+            if (!w.slots[0] && !w.slots[2] && invCount(inputName) === 0) break
+          }
+        } catch (e) { log('smelt loop err', e.message) }
+        try { bot.closeWindow(w) } catch (_) {}
+        const sgained = outName ? invCount(outName) - out0 : -1
+        brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: outName ? sgained >= wantS : true, input: inputName, gained: sgained, furnace: sblock.name })
+        log('smelt done gained', sgained, 'furnace', sblock.name)
+      }
+    }
+    else if (cmd.act === 'smith') {
+      const output = cmd.output, wantSm = Math.min(cmd.count || 1, 16)
+      const invCount = (nm) => { let c = 0; try { for (const i of bot.inventory.items()) if (i.name === nm) c += i.count } catch (_) {} return c }
+      const supported = !!output && /^netherite_/.test(output) && output !== 'netherite_ingot'
+      const baseItem = supported ? output.replace(/^netherite_/, 'diamond_') : null
+      if (!supported) {
+        log('smith: unsupported output', output)
+        brainWrite('brainxray.json', { ts: Date.now(), act: 'smith', ok: false, err: 'unsupported' })
+      } else {
+        const tblock = bot.findBlock({ matching: (b) => b && b.name === 'smithing_table', maxDistance: 24 })
+        if (!tblock) {
+          log('smith: no smithing table found')
+          brainWrite('brainxray.json', { ts: Date.now(), act: 'smith', ok: false, err: 'no table' })
+        } else {
+          await gotoOnce(tblock.position.x + 0.5, tblock.position.y, tblock.position.z + 0.5, 2, 12000)
+          const w = await Promise.race([bot.openBlock(tblock), sleep(15000)])
+          const contSlot = (it) => { try { return w.inventoryStart + (it.slot - 9) } catch (_) { return -1 } }
+          const moveIn = async (nm, dest) => {
+            const it = bot.inventory.items().find(i => i.name === nm)
+            if (!it) return false
+            try { await Promise.race([bot.moveSlotItem(contSlot(it), dest), sleep(10000)]); return true } catch (e) { log('smith moveIn err', nm, e.message); return false }
+          }
+          let made = 0
+          const out0 = invCount(output)
+          const smithT0 = Date.now()
+          try {
+            await moveIn('netherite_upgrade', 0)
+            await moveIn(baseItem, 1)
+            await moveIn('netherite_ingot', 2)
+            await sleep(600)
+            while (made < wantSm && Date.now() - smithT0 < 120000) {
+              const res = w.slots[3]
+              if (!res) { await sleep(800); continue }
+              try { await Promise.race([bot.putAway(3), sleep(10000)]) } catch (e) { log('smith take err', e.message) }
+              await sleep(500)
+              const nowMade = invCount(output) - out0
+              if (nowMade > made) made = nowMade; else break
+            }
+          } catch (e) { log('smith loop err', e.message) }
+          try { bot.closeWindow(w) } catch (_) {}
+          brainWrite('brainxray.json', { ts: Date.now(), act: 'smith', ok: made >= wantSm, output, base: baseItem, made })
+          log('smith done made', made, 'output', output)
+        }
+      }
+    }
+    else if (cmd.act === 'equipbest') {
+      const rank = (nm) => /netherite/.test(nm) ? 5 : /diamond/.test(nm) ? 4 : /iron/.test(nm) ? 3 : /chainmail/.test(nm) ? 2 : /(golden|stone)/.test(nm) ? 1 : 0
+      const byType = (re) => bot.inventory.items().filter(i => re.test(i.name)).sort((a, b) => rank(b.name) - rank(a.name))[0]
+      try {
+        const helm = byType(/_helmet$/); if (helm) await bot.equip(helm, 'head')
+        const chest = byType(/_chestplate$/); if (chest) await bot.equip(chest, 'torso')
+        const legs = byType(/_leggings$/); if (legs) await bot.equip(legs, 'legs')
+        const boots = byType(/_boots$/); if (boots) await bot.equip(boots, 'feet')
+        const held = byType(/(sword|_axe|pickaxe)$/); if (held) await bot.equip(held, 'hand')
+      } catch (e) { log('equipbest err', e.message) }
+      try { writeBrainState() } catch (_) {}
+      log('equipbest done')
+    }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
       const p = bot.entity.position
@@ -1303,6 +1498,8 @@ setInterval(async () => {
     if (!bot || !spawnedFlag || !bot.entity) return
     const p = bot.entity.position
     const inLobby = Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75
+    if (navBusy && Date.now() - navBusySince > 15000) { navBusy = false; log('watchdog: navBusy reset') }
+    if (!loggedIn && bot.inventory.items().some(i => i.name === 'sugar') && Date.now() - (globalThis.__lastLoginTry || 0) > 30000) { globalThis.__lastLoginTry = Date.now(); try { bot.chat('/login ' + PASSWORD) } catch (_) {} log('watchdog: /login resend (lobby, not logged in)') }
     if (inLobby && loggedIn && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode()
     else if (loggedIn && ((bot.inventory.items().some(i => i.name === 'sugar') && !bot.inventory.items().some(i => i.name === 'oak_fence')) || (bot.inventory.items().some(i => i.name === 'clock') && Math.abs(p.x + 507.66) < 6 && Math.abs(p.z + 393.42) < 6 && !bot.inventory.items().some(i => i.name === 'copper_spear')))) silvaGoSurvival()
     if (!loggedIn && !registered && connStart && Date.now() - connStart > 6000 && Date.now() - lastAuthSend > 8000) {
@@ -1432,7 +1629,7 @@ function writeBrainState() {
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
     } catch (_) {}
-    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | ') })
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
   } catch (_) {}
 }
 setInterval(writeBrainState, 5000)
