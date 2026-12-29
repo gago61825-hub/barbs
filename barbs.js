@@ -149,6 +149,38 @@ function invSlotOfItemId(id) {
   return -1
 }
 function invCountById(id) { let n = 0; for (const it of bot.inventory.items()) if (it.type === id) n += it.count; return n }
+async function equipHandVerified(wantName) {
+  let wantId = null
+  try { const md = require('minecraft-data')(bot.version); const d = md.itemsByName[wantName]; if (d) wantId = d.id } catch (_) {}
+  if (wantId === null) return false
+  const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
+  try { await normalizeInvWindow() } catch (_) {}
+  try { await syncInvWindow() } catch (_) {}
+  const s = findSlot()
+  if (s < 0) return false
+  if (s >= 36) {
+    try { bot.setQuickBarSlot(s - 36) } catch (_) {}
+    await sleep(150)
+    try { await syncInvWindow() } catch (_) {}
+    const h = bot.heldItem
+    return !!(h && h.type === wantId)
+  }
+  const destSlot = 36 + (bot.quickBarSlot || 0)
+  const prevIt = bot.inventory.slots[destSlot]
+  const prevType = prevIt ? prevIt.type : -1
+  const got = await clickVerify(s, 0, 0, () => { const cu = curItem(); return cu && cu.type === wantId }, 3)
+  if (!got) return false
+  const placed = await clickVerify(destSlot, 0, 0, () => { const d = bot.inventory.slots[destSlot]; return d && d.type === wantId }, 3)
+  if (!placed) return false
+  if (curItem()) {
+    let t = prevType >= 0 ? invSlotOfItemId(prevType) : -1
+    if (t < 0) t = firstEmptyInvSlot()
+    if (t >= 0) await clickVerify(t, 0, 0, () => !curItem(), 3)
+  }
+  try { await syncInvWindow() } catch (_) {}
+  const h = bot.heldItem
+  return !!(h && h.type === wantId)
+}
 async function rawCraft2x2(recipe, crafts) {
   let cells = []
   if (recipe.inShape && recipe.inShape.length) {
@@ -1118,9 +1150,7 @@ async function handle(cmd) {
       const it = findIt()
       if (it) {
         try {
-          await bot.equip(it, 'hand')
-          await syncInvWindow()
-          if (!bot.heldItem || bot.heldItem.name !== want) { const it2 = findIt(); if (it2) { await bot.equip(it2, 'hand'); await syncInvWindow() } }
+          await equipHandVerified(want)
           const cuH = curItem()
           if (!bot.heldItem || bot.heldItem.name !== want) res = { ok: false, err: 'held mismatch ' + (bot.heldItem ? bot.heldItem.name : 'none'), cursor: cuH ? cuH.name + 'x' + cuH.count : '-' }
           else {
@@ -1135,8 +1165,7 @@ async function handle(cmd) {
                 try { const lb = bot.blockAt(ref.position.plus(fv)); lagOk = !!(lb && lb.name === want) } catch (_) {}
                 if (lagOk) rp.verified = true
                 else if (findIt()) {
-                  await syncInvWindow()
-                  if (!bot.heldItem || bot.heldItem.name !== want) { const it3 = findIt(); if (it3) { await bot.equip(it3, 'hand'); await syncInvWindow() } }
+                  await equipHandVerified(want)
                   if (bot.heldItem && bot.heldItem.name === want) rp = await rawPlace(ref.position, fv, want)
                 }
               }
@@ -1164,7 +1193,7 @@ async function handle(cmd) {
           for (const nm of pref) { blk = bot.inventory.items().find(x => x.name === nm); if (blk) break }
           if (!blk) blk = bot.inventory.items().find(x => x.name === 'oak_fence' || /_planks$|_log$/.test(x.name))
           if (!blk) { perr = 'no placeable block'; break }
-          await bot.equip(blk, 'hand')
+          await equipHandVerified(blk.name)
           const yBefore = bot.entity.position.y
           let lvlOk = false
           for (let att = 0; att < 3 && !lvlOk; att++) {
@@ -1577,10 +1606,7 @@ async function handle(cmd) {
         const it = bot.inventory.items().find(i => i.name === 'crafting_table')
         if (!it) return null
         try {
-          try { await normalizeInvWindow() } catch (_) {}
-          await bot.equip(it, 'hand')
-          try { await syncInvWindow() } catch (_) {}
-          if (!bot.heldItem || bot.heldItem.name !== 'crafting_table') return null
+          if (!(await equipHandVerified('crafting_table'))) return null
           const p = bot.entity.position.floored()
           const Vec3 = require('vec3').Vec3
           const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
@@ -1970,7 +1996,7 @@ async function reflexTick() {
             const ref = bot.blockAt(new RVec3(feet.x, feet.y - 2, feet.z))
             if (blk && ref && ref.name !== 'air' && ref.name !== 'cave_air') {
               try {
-                await bot.equip(blk, 'hand')
+                await equipHandVerified(blk.name)
                 await Promise.race([bot.placeBlock(ref, new RVec3(0, 1, 0)), sleep(1600)])
                 reflLog('fall-save MLG place drop' + drop, t0)
               } catch (e) { reflLog('fall-save MLG fail ' + String(e.message || e).slice(0, 60), t0) }
