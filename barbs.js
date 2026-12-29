@@ -2037,6 +2037,37 @@ async function handle(cmd) {
       log('equipbest done')
     }
     else if (cmd.act === 'setqb') { try { bot.setQuickBarSlot(cmd.slot) } catch (_) {} await sleep(400); try { brainWrite('brainxray.json', { ts: Date.now(), act: 'setqb', qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-' }) } catch (_) {} }
+    else if (cmd.act === 'rawdig') {
+      const wantName = cmd.item || 'iron_pickaxe'
+      let wantId = null
+      try { const md = require('minecraft-data')(bot.version); const d = md.itemsByName[wantName]; if (d) wantId = d.id } catch (_) {}
+      const tgtSlot = cmd.slot || 36
+      try { await syncInvWindow() } catch (_) {}
+      const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
+      let s = findSlot()
+      if (s >= 0 && s !== tgtSlot) {
+        const prevT = bot.inventory.slots[tgtSlot] ? bot.inventory.slots[tgtSlot].type : -1
+        try { await bot.clickWindow(s, 0, 0) } catch (_) {}
+        await sleep(700)
+        try { await bot.clickWindow(tgtSlot, 0, 0) } catch (_) {}
+        await sleep(700)
+        if (prevT >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
+      }
+      const p = bot.entity.position
+      const b = bot.blockAt(p.offset(0, -1, 0))
+      const bn = b ? b.name : '?'
+      let ok = false, ms = -1
+      if (b && b.name !== 'air') {
+        try { await bot.lookAt(b.position.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+        const t0 = Date.now()
+        try { await Promise.race([bot.dig(b), sleep(25000)]); ok = true } catch (_) {}
+        ms = Date.now() - t0
+        await sleep(600)
+      }
+      try { await syncInvWindow() } catch (_) {}
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'rawdig', ok, ms, block: bn, slot: tgtSlot, qb: bot.quickBarSlot, hand: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-', inSlot: ((bot.inventory.slots[tgtSlot] || {}).name) || '-' })
+      log('rawdig', tgtSlot, bn, ok, ms)
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
