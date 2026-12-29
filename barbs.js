@@ -38,6 +38,98 @@ function brainWrite(file, obj) {
     rq.end(body)
   } catch (_) {}
 }
+// ---- speed18 raw packet helpers: vanilla-identical block_place / window_click (mineflayer's are broken on 1.21.11) ----
+globalThis.__seq = 1000
+function nextSeq() { try { if (bot && bot._nextSequence) return bot._nextSequence() } catch (_) {} return ++globalThis.__seq }
+function faceToDir(v) {
+  if (v.y === 1) return 1; if (v.y === -1) return 0
+  if (v.z === 1) return 3; if (v.z === -1) return 2
+  if (v.x === 1) return 5; if (v.x === -1) return 4
+  return 1
+}
+async function rawPlace(refPos, faceVec) {
+  const t0 = Date.now()
+  if (!bot || !bot.heldItem) return { acked: false, verified: false, ms: 0, err: 'no held item' }
+  const seq = nextSeq()
+  let ackResolve = null
+  const ackP = new Promise(r => { ackResolve = r })
+  const onAck = (pk) => { if (pk && pk.sequenceId === seq) { try { ackResolve(true) } catch (_) {} } }
+  try { bot._client.on('acknowledge_player_digging', onAck) } catch (_) {}
+  try { bot.swingArm() } catch (_) {}
+  try {
+    bot._client.write('block_place', {
+      hand: 0, location: refPos, direction: faceToDir(faceVec),
+      cursorX: 0.5 + 0.5 * faceVec.x, cursorY: 0.5 + 0.5 * faceVec.y, cursorZ: 0.5 + 0.5 * faceVec.z,
+      insideBlock: false, worldBorderHit: false, sequence: seq
+    })
+  } catch (e) {
+    try { bot._client.removeListener('acknowledge_player_digging', onAck) } catch (_) {}
+    return { acked: false, verified: false, ms: Date.now() - t0, err: String(e.message || e).slice(0, 120) }
+  }
+  const acked = await Promise.race([ackP, sleep(2500).then(() => false)])
+  try { bot._client.removeListener('acknowledge_player_digging', onAck) } catch (_) {}
+  let verified = false
+  try {
+    const target = refPos.plus(faceVec)
+    for (let i = 0; i < 7 && !verified; i++) {
+      const b = bot.blockAt(target)
+      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air') verified = true
+      else await sleep(60)
+    }
+  } catch (_) {}
+  return { acked: !!acked, verified, ms: Date.now() - t0, seq }
+}
+function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
+async function rawClick(slot, button, cursorClaim) {
+  bot._client.write('window_click', { windowId: 0, stateId: globalThis.__lastStateId || 0, slot, mouseButton: button, mode: 0, changedSlots: [], cursorItem: cursorClaim })
+  await sleep(110)
+}
+function invSlotOfItemId(id) {
+  for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === id) return s }
+  return -1
+}
+function invCountById(id) { let n = 0; for (const it of bot.inventory.items()) if (it.type === id) n += it.count; return n }
+async function rawCraft2x2(recipe, crafts) {
+  let cells = []
+  if (recipe.inShape && recipe.inShape.length) {
+    const h = recipe.inShape.length, w = Math.max(...recipe.inShape.map(r => r.length))
+    if (h > 2 || w > 2) return 0
+    recipe.inShape.forEach((row, r) => row.forEach((c, cc) => { if (c && c.id >= 0) cells.push({ slot: 1 + r * 2 + cc, id: c.id, n: c.count || 1 }) }))
+  } else if (recipe.ingredients) {
+    let gi = 0
+    for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 4) { cells.push({ slot: 1 + gi, id: ing.id, n: ing.count || 1 }); gi++ } }
+  }
+  if (!cells.length) return 0
+  const resultId = recipe.result.id, resultCount = recipe.result.count || 1
+  let made = 0
+  for (let ci = 0; ci < crafts; ci++) {
+    const need = {}
+    for (const c of cells) need[c.id] = (need[c.id] || 0) + c.n
+    let okAll = true
+    for (const idS of Object.keys(need)) { if (invCountById(+idS) < need[idS]) { okAll = false; break } }
+    if (!okAll) break
+    for (const c of cells) {
+      for (let k = 0; k < c.n; k++) {
+        const s = invSlotOfItemId(c.id)
+        if (s < 0) { okAll = false; break }
+        await rawClick(s, 1, hsClaim(c.id, 1))
+        await rawClick(c.slot, 0, null)
+      }
+      if (!okAll) break
+    }
+    if (!okAll) break
+    await sleep(220)
+    await rawClick(0, 0, hsClaim(resultId, resultCount))
+    await sleep(160)
+    let dep = -1
+    for (let s = 9; s <= 44; s++) { if (!bot.inventory.slots[s]) { dep = s; break } }
+    if (dep < 0) dep = 9
+    await rawClick(dep, 0, null)
+    await sleep(220)
+    made += resultCount
+  }
+  return made
+}
 async function runCmd(cmd) {
   if (inLobbyPos()) { lastCmdTs = -1; if (Date.now() - (globalThis.__lobbyHoldLog || 0) > 20000) { globalThis.__lobbyHoldLog = Date.now(); log('cmd HELD (lobby backend) - waiting for survival') } return }
   const list = Array.isArray(cmd) ? cmd : [cmd]
@@ -721,7 +813,7 @@ async function handle(cmd) {
             const foodBefore = bot.food
             let ateOk = false
             try { await Promise.race([bot.consume(), sleep(9000)]); if (bot.food > foodBefore) ateOk = true } catch (e) { log('eat consume err', e.message) }
-            if (!ateOk && bot.food === foodBefore) { try { bot.activateItem(); await sleep(2800); if (bot.food > foodBefore) ateOk = true; try { bot.deactivateItem() } catch (_) {} } catch (e) { log('eat activate err', e.message) } }
+            if (!ateOk && bot.food === foodBefore) { for (let attempt = 0; attempt < 3 && bot.food === foodBefore; attempt++) { try { bot.activateItem(); await sleep(1900); if (bot.food > foodBefore) ateOk = true; try { bot.deactivateItem() } catch (_) {} } catch (e) { log('eat activate err', e.message) } if (!ateOk) await sleep(250) } }
             if (bot.food === foodBefore) {
               try {
                 globalThis.__useSeq = (globalThis.__useSeq || 0) + 1
@@ -894,6 +986,23 @@ async function handle(cmd) {
       log('digup done pos', bot.entity.position.toString())
     }
     else if (cmd.act === 'reflex') { globalThis.__reflexOn = cmd.on !== false; if (!globalThis.__reflexOn) { try { stopMove() } catch (_) {} } log('reflex toggled', globalThis.__reflexOn) }
+    else if (cmd.act === 'rcraft') {
+      const mcDataR = (() => { try { return require('minecraft-data')(bot.version) } catch (_) { return null } })()
+      const wantN = cmd.item, wantC = Math.min(cmd.count || 1, 64)
+      const itDef = mcDataR && mcDataR.itemsByName[wantN]
+      let res = { ok: false, err: 'unknown item' }
+      if (itDef) {
+        const recs = bot.recipesAll(itDef.id, 0, null).filter(r => !r.requiresTable)
+        const before = invCountById(itDef.id)
+        if (recs.length) {
+          const made = await rawCraft2x2(recs[0], Math.ceil(wantC / (recs[0].result.count || 1)))
+          res = { ok: invCountById(itDef.id) >= before + wantC, made, before, after: invCountById(itDef.id) }
+        } else res = { ok: false, err: 'no 2x2 recipe' }
+      }
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'rcraft', item: wantN, ...res }) } catch (_) {}
+      log('rcraft', wantN, JSON.stringify(res))
+    }
+    else if (cmd.act === 'rtp') { try { bot.chat('/rtp') } catch (e) { log('rtp err', e.message) } log('rtp sent') }
     else if (cmd.act === 'pillar') {
       const Vec3 = require('vec3').Vec3
       const n = Math.min(Math.max(cmd.count || 1, 1), 24)
@@ -913,14 +1022,16 @@ async function handle(cmd) {
           const yBefore = bot.entity.position.y
           bot.setControlState('jump', true)
           await sleep(330)
-          await Promise.race([bot.placeBlock(below, new Vec3(0, 1, 0)), sleep(6000).then(() => { throw new Error('placetimeout') })])
+          const rp = await rawPlace(below, new Vec3(0, 1, 0))
+          globalThis.__pillarMs = rp.ms || 0
+          if (!rp.verified && !rp.acked) throw new Error('rawplace ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
           bot.setControlState('jump', false)
           placed++
           await sleep(650)
           if (bot.entity.position.y < yBefore + 0.4) { perr = 'no rise after place #' + placed; break }
         }
       } catch (e) { perr = String(e.message || e).slice(0, 160) }
-      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'pillar', placed, err: perr, pos: bot.entity.position.toString() }) } catch (_) {}
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'pillar', placed, err: perr, ms: globalThis.__pillarMs || 0, pos: bot.entity.position.toString() }) } catch (_) {}
       log('pillar done placed', placed, 'err', perr)
     }
     else if (cmd.act === 'expandup') {
@@ -1351,7 +1462,7 @@ async function handle(cmd) {
           }
           if (!ok) continue
           try {
-            await Promise.race([bot.craft(recipe, crafts, recipe.requiresTable ? table : null), sleep(90000)])
+            if (!recipe.requiresTable) { await rawCraft2x2(recipe, crafts) } else { await Promise.race([bot.craft(recipe, crafts, table), sleep(9000)]) }
             if (invCount(nm) >= n) return true
           } catch (e) {
             log('craftchain craft err', nm, e.message ? String(e.message).slice(0, 120) : 'err')
@@ -1658,7 +1769,7 @@ async function reflexTick() {
   tickRun = true
   try {
     if (!bot || !bot.entity || !spawnedFlag || globalThis.__reflexOn === false) return
-    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} }
+    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
     if (inLobbyPos()) { if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} } return }
     const p = bot.entity.position, now = Date.now()
     const feet = p.floored()
@@ -1812,7 +1923,7 @@ async function reflexTick() {
       } else if (!reflexBusy) {
         // pickup reflex: loose items within 3m
         try {
-          const it = Object.values(bot.entities).find(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 3)
+          const it = Object.values(bot.entities).find(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 4.5)
           if (it) {
             reflexBusy = true
             const t0 = performance.now()
@@ -1825,6 +1936,7 @@ async function reflexTick() {
   tickRun = false
 }
 setInterval(() => { reflexTick().catch(() => {}) }, 75)
+setInterval(() => { try { if (bot && spawnedFlag && bot._client && !inLobbyPos()) bot._client.write('client_tick_end', {}) } catch (_) {} }, 50)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
 let chatRing = []
