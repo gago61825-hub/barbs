@@ -52,11 +52,12 @@ async function rawPlace(refPos, faceVec, expectName) {
   if (!bot || !bot.heldItem) return { acked: false, verified: false, ms: 0, err: 'no held item' }
   const seq = nextSeq()
   try { await bot.lookAt(refPos.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5), true) } catch (_) {}
+  await sleep(130)
   let ackResolve = null
   const ackP = new Promise(r => { ackResolve = r })
   const onAck = (pk) => { if (pk && pk.sequenceId === seq) { try { ackResolve(true) } catch (_) {} } }
   try { bot._client.on('acknowledge_player_digging', onAck) } catch (_) {}
-  try { bot.swingArm() } catch (_) {}
+  try { bot._client.write('look', { yaw: bot.entity.yaw, pitch: bot.entity.pitch, flags: 0 }) } catch (_) {}
   try {
     bot._client.write('block_place', {
       hand: 0, location: refPos, direction: faceToDir(faceVec),
@@ -67,6 +68,7 @@ async function rawPlace(refPos, faceVec, expectName) {
     try { bot._client.removeListener('acknowledge_player_digging', onAck) } catch (_) {}
     return { acked: false, verified: false, ms: Date.now() - t0, err: String(e.message || e).slice(0, 120) }
   }
+  try { bot.swingArm() } catch (_) {}
   const acked = await Promise.race([ackP, sleep(2500).then(() => false)])
   try { bot._client.removeListener('acknowledge_player_digging', onAck) } catch (_) {}
   let verified = false
@@ -78,7 +80,7 @@ async function rawPlace(refPos, faceVec, expectName) {
       else await sleep(60)
     }
   } catch (_) {}
-  return { acked: !!acked, verified, ms: Date.now() - t0, seq }
+  return { acked: !!acked, verified, ms: Date.now() - t0, seq, held: bot.heldItem ? bot.heldItem.name : 'none' }
 }
 const PLANK_IDS = new Set([36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47])
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
@@ -1108,7 +1110,7 @@ async function handle(cmd) {
             const tgt = ref.position.plus(fv)
             let afterN = '?'
             try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
-            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN, teOk: globalThis.__teOk || 0, teErr: globalThis.__teErr || '' }
+            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '', target: [tgt.x, tgt.y, tgt.z], after: afterN, held: rp.held || '?', teOk: globalThis.__teOk || 0, teErr: globalThis.__teErr || '' }
           }
         } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
       }
