@@ -141,7 +141,7 @@ function connect() {
     version: '1.21.11',
     auth: 'offline',
     brand: 'minecraft',
-    timeout: 120000
+    checkTimeoutInterval: 180000
   })
   bot.loadPlugin(pathfinder)
 
@@ -207,6 +207,7 @@ function connect() {
   bot.on('message', (m) => {
     let t = ''
     try { t = m.toString(); log('MSG>', t) } catch (e) {}
+    try { const ct = t.replace(/§[0-9a-fk-orxz]/gi, '').trim(); if (ct && chatRing[chatRing.length - 1] !== ct) { chatRing.push(ct); if (chatRing.length > 40) chatRing.shift() } } catch (_) {}
     const s = t.toLowerCase()
     const now = Date.now()
     // PM commands from quack, e.g. "/msg barbs expand up"
@@ -1222,6 +1223,12 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'tunnel', aborted, dugSteps, oresMined, start: tstart.toString(), end: bot && bot.entity ? bot.entity.position.toString() : 'offline', invBefore: t0inv, invAfter: t1inv })
       log('TUNNEL DONE aborted', aborted || 'none', 'steps', dugSteps, 'ores', oresMined, 'pos', bot && bot.entity ? bot.entity.position.toString() : 'offline')
     }
+    else if (cmd.act === 'chatcmd') {
+      try { bot.chat(cmd.text) } catch (e) { log('chatcmd err', e.message) }
+      await sleep(2800)
+      try { writeBrainState() } catch (_) {}
+      log('chatcmd done', cmd.text)
+    }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
       const p = bot.entity.position
@@ -1373,7 +1380,8 @@ setInterval(async () => {
       if (head && head.name === 'water') { if (!reflexSwim) { log('REFLEX swim up (head underwater)'); reflexSwim = true } bot.setControlState('jump', true); return }
       if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} }
     } catch (_) {}
-    if (bot.food !== undefined && bot.food <= 13) {
+    if (bot.food !== undefined && bot.food <= 13 && Date.now() - (globalThis.__lastReflexEat || 0) > 90000) {
+      globalThis.__lastReflexEat = Date.now()
       reflexBusy = true
       try { log('REFLEX hungry food=' + bot.food + ' -> eat'); await handle({ act: 'eat', count: 2 }) } catch (e) { log('REFLEX eat err', e.message) }
       reflexBusy = false
@@ -1413,6 +1421,7 @@ setInterval(async () => {
 }, 1000)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
+let chatRing = []
 function writeBrainState() {
   try {
     if (!bot || !spawnedFlag || !bot.entity) return
@@ -1423,7 +1432,7 @@ function writeBrainState() {
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
     } catch (_) {}
-    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near })
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | ') })
   } catch (_) {}
 }
 setInterval(writeBrainState, 5000)
