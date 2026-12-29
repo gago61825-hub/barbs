@@ -12,6 +12,7 @@ let wantMode = 'survival' // flips to 'lifesteal' if Survival transfer kicks us
 let navBusy = false
 let navBusySince = 0
 let lastCmdTs = -1
+function inLobbyPos() { try { const p = bot && bot.entity && bot.entity.position; if (!p) return false; return (Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75) || (p.x > -60 && p.x < 25 && p.y > 5 && p.y < 16 && p.z > -160 && p.z < -75) } catch (_) { return false } }
 let reconnects = 0
 let spawnedFlag = false
 let connSpawned = false
@@ -38,6 +39,7 @@ function brainWrite(file, obj) {
   } catch (_) {}
 }
 async function runCmd(cmd) {
+  if (inLobbyPos()) { lastCmdTs = -1; if (Date.now() - (globalThis.__lobbyHoldLog || 0) > 20000) { globalThis.__lobbyHoldLog = Date.now(); log('cmd HELD (lobby backend) - waiting for survival') } return }
   const list = Array.isArray(cmd) ? cmd : [cmd]
   for (let i = 0; i < list.length; i++) { const c = list[i]; globalThis.__curStep = c.act + ' ' + (i + 1) + '/' + list.length; try { writeBrainState() } catch (_) {} try { await handle(c) } catch (_) {} } globalThis.__curStep = ''
   writeBrainState()
@@ -709,6 +711,7 @@ async function handle(cmd) {
         globalThis.__eatBusy = true
         try {
           const n = cmd.count || 3
+          globalThis.__eatFood0 = bot.food
           for (let i = 0; i < n; i++) {
             const FOODS = ['cooked_beef','cooked_porkchop','cooked_mutton','cooked_chicken','cooked_cod','cooked_salmon','cooked_rabbit','bread','baked_potato','golden_carrot','carrot','potato','apple','golden_apple','melon_slice','sweet_berries','cookie','pumpkin_pie','beetroot','kelp','dried_kelp','mushroom_stew','rabbit_stew','beetroot_soup']
             const food = bot.inventory.items().find(x => FOODS.includes(x.name))
@@ -716,7 +719,9 @@ async function handle(cmd) {
             await bot.equip(food, 'hand')
             try { clearControls() } catch (_) {}
             const foodBefore = bot.food
-            /* speed14: skip bot.consume (hangs); raw use_item below only */
+            let ateOk = false
+            try { await Promise.race([bot.consume(), sleep(9000)]); if (bot.food > foodBefore) ateOk = true } catch (e) { log('eat consume err', e.message) }
+            if (!ateOk && bot.food === foodBefore) { try { bot.activateItem(); await sleep(2800); if (bot.food > foodBefore) ateOk = true; try { bot.deactivateItem() } catch (_) {} } catch (e) { log('eat activate err', e.message) } }
             if (bot.food === foodBefore) {
               try {
                 globalThis.__useSeq = (globalThis.__useSeq || 0) + 1
@@ -729,11 +734,13 @@ async function handle(cmd) {
                 }
               } catch (e) { log('eat raw err', e.message) }
             }
+            globalThis.__eatLastItem = food.name
             log('eat: tried', food.name, 'food', bot.food, 'hp', Math.round(bot.health * 10) / 10)
             await sleep(300)
             if (bot.food >= 18) break
           }
           log('eat done food', bot.food, 'hp', bot.health)
+          try { brainWrite('brainxray.json', { ts: Date.now(), act: 'eat', item: (globalThis.__eatLastItem || '?'), foodBefore: globalThis.__eatFood0, foodAfter: bot.food, hp: Math.round(bot.health) }) } catch (_) {}
         } finally { globalThis.__eatBusy = false }
       }
     }
@@ -1609,7 +1616,7 @@ setInterval(async () => {
       if (head && head.name === 'water') { if (!reflexSwim) { log('REFLEX swim up (head underwater)'); reflexSwim = true } bot.setControlState('jump', true); return }
       if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} }
     } catch (_) {}
-    if (bot.food !== undefined && bot.food <= 13 && Date.now() - (globalThis.__lastReflexEat || 0) > 90000) {
+    if (bot.food !== undefined && bot.food < 0 && Date.now() - (globalThis.__lastReflexEat || 0) > 90000) { /* speed15 reflex-eat disabled until eat proven */
       globalThis.__lastReflexEat = Date.now()
       reflexBusy = true
       try { log('REFLEX hungry food=' + bot.food + ' -> eat'); await handle({ act: 'eat', count: 2 }) } catch (e) { log('REFLEX eat err', e.message) }
@@ -1661,7 +1668,7 @@ function writeBrainState() {
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
     } catch (_) {}
-    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
+    brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', held: (bot.heldItem && bot.heldItem.name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
   } catch (_) {}
 }
 setInterval(writeBrainState, 5000)
