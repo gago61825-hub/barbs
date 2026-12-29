@@ -346,6 +346,7 @@ function connect() {
   bot.on('spawn', () => {
     spawnedFlag = true
     connSpawned = true
+    if (!bot.__sidBound) { bot.__sidBound = true; try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
     try { const q = findNamed('quack'); metUp = !!(q && bot.entity.position.distanceTo(q.position) < 5) } catch (_) {}
     reconnects = 0
     if (!bot.inventory.items().some(i => i.name === 'recovery_compass')) wantMode = 'survival'
