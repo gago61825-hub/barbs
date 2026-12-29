@@ -584,6 +584,42 @@ async function handle(cmd) {
       log('eat done hp', bot.health)
     }
     else if (cmd.act === 'gear') { await equipGear(); log('gear done') }
+    else if (cmd.act === 'digat') {
+      const want = cmd.count || 1
+      const match = cmd.match || 'deepslate'
+      const radius = cmd.radius || 5
+      let got = 0
+      for (let i = 0; i < want; i++) {
+        const base = bot.entity.position.floored()
+        let target = null; let bd = 1e18
+        for (let dx = -radius; dx <= radius; dx++) for (let dy = -4; dy <= 4; dy++) for (let dz = -radius; dz <= radius; dz++) {
+          const b = bot.blockAt(base.offset(dx, dy, dz))
+          if (!b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') continue
+          const exact = b.name === match
+          if (!exact && !(match === 'deepslate' && b.name === 'cobbled_deepslate')) continue
+          const d = dx * dx + dy * dy + dz * dz - (exact ? 1000 : 0)
+          if (d < bd) { bd = d; target = b }
+        }
+        if (!target) { log('digat: no block matching', match, 'within', radius); break }
+        log('digat mining', target.name, 'at', target.position.toString())
+        let ok = false
+        try {
+          await bot.lookAt(target.position.offset(0.5, 0.5, 0.5), true)
+          await equipBestFor(target)
+          sanitizeItem(bot.heldItem)
+          const dp = bot.dig(target); dp.catch(() => {})
+          await Promise.race([dp, sleep(25000)])
+          const cur = bot.blockAt(target.position)
+          ok = !cur || cur.name !== target.name
+          if (!ok) ok = await digRaw(target)
+        } catch (e) { log('digat dig err:', e.message); try { ok = await digRaw(target) } catch (_) {} }
+        log('digat result', ok, target.name)
+        if (!ok) break
+        got++
+        await sleep(400)
+      }
+      log('digat done got', got, 'pos', bot.entity.position.toString())
+    }
     else if (cmd.act === 'digup') {
       const n = cmd.count || 1
       for (let i = 0; i < n; i++) {
