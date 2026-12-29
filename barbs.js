@@ -1590,6 +1590,142 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'digpos', target: [tp.x, tp.y, tp.z], name: nm, ok, pos: bot.entity.position.toString() })
       log('digpos', tp.toString(), nm, ok)
     }
+    else if (cmd.act === 'loot') {
+      const res = { ok: false, err: '' }
+      try {
+        const cnames = ['chest', 'trapped_chest', 'barrel', 'shulker_box', 'ender_chest']
+        let blk = null
+        try { blk = bot.findBlock({ matching: b => b && cnames.includes(b.name), maxDistance: Math.min(cmd.radius || 24, 48) }) } catch (_) {}
+        if (!blk) res.err = 'no container found'
+        else {
+          if (bot.entity.position.distanceTo(blk.position) > 4.2) { try { await gotoOnce(blk.position.x + 0.5, blk.position.y, blk.position.z + 0.5, 2, 12000) } catch (_) {} }
+          try { await bot.lookAt(blk.position.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+          let w = null
+          try { w = await Promise.race([bot.openBlock(blk), sleep(12000)]) } catch (e) { res.err = 'open err ' + String(e.message || e).slice(0, 100) }
+          if (!w && bot.currentWindow) w = bot.currentWindow
+          if (!w || !bot.currentWindow) { if (!res.err) res.err = 'open failed/timeout' }
+          else {
+            await sleep(400)
+            try { await syncWindowW(w.id) } catch (_) {}
+            const wid = w.id
+            const invStart = w.inventoryStart !== undefined ? w.inventoryStart : ((w.slots.length || 0) - 36)
+            const before = []
+            for (let s = 0; s < invStart; s++) { const it = w.slots[s]; if (it) before.push(it.name + 'x' + it.count) }
+            res.found = before.slice()
+            res.at = blk.position.toString(); res.blockName = blk.name
+            const invBefore = {}
+            try { for (const i of bot.inventory.items()) invBefore[i.name] = (invBefore[i.name] || 0) + i.count } catch (_) {}
+            const took = []
+            for (let s = 0; s < invStart; s++) {
+              const it0 = w.slots[s]
+              if (!it0) continue
+              const nm = it0.name, ct = it0.count, tp = it0.type
+              let done = false
+              try { done = await clickVerify(s, 0, 1, () => !w.slots[s], 2, wid) } catch (_) {}
+              await sleep(90)
+              if (done || !w.slots[s]) { took.push(nm + 'x' + ct); continue }
+              try {
+                const got = await clickVerify(s, 0, 0, () => { const cu = curItemW(); return cu && cu.type === tp }, 2, wid)
+                if (got) {
+                  const t = firstEmptyWinSlot(w)
+                  if (t >= 0 && await clickVerify(t, 0, 0, () => !curItemW(), 2, wid)) took.push(nm + 'x' + ct)
+                }
+              } catch (_) {}
+            }
+            try { await normalizeWindowW(wid) } catch (_) {}
+            try { await syncWindowW(wid) } catch (_) {}
+            const after = []
+            for (let s = 0; s < invStart; s++) { const it = w.slots[s]; if (it) after.push(it.name + 'x' + it.count) }
+            const invAfter = {}
+            try { for (const i of bot.inventory.items()) invAfter[i.name] = (invAfter[i.name] || 0) + i.count } catch (_) {}
+            const gained = {}
+            for (const k in invAfter) { const d = invAfter[k] - (invBefore[k] || 0); if (d) gained[k] = d }
+            res.ok = true; res.took = took; res.leftInBox = after; res.gained = gained
+            try { bot.closeWindow(w) } catch (_) {}
+          }
+        }
+      } catch (e) { res.err = String(e.message || e).slice(0, 160) }
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'loot', ok: res.ok, err: res.err, found: res.found || [], took: res.took || [], gained: res.gained || {}, at: res.at || '', blockName: res.blockName || '' }) } catch (_) {}
+      log('loot done', JSON.stringify(res).slice(0, 300))
+    }
+    else if (cmd.act === 'attack') {
+      const hostiles = ['zombie', 'husk', 'drowned', 'skeleton', 'stray', 'bogged', 'spider', 'cave_spider', 'creeper', 'phantom', 'witch', 'slime', 'magma_cube', 'zombified_piglin', 'piglin']
+      const res = { ok: false, err: '', target: null, killed: false }
+      try {
+        try { await equipHandVerified('iron_sword') } catch (_) {}
+        const wantName = cmd.name || null
+        const radius = Math.min(cmd.radius || 8, 32)
+        const ents = Object.values(bot.entities || {}).filter(e => e && e.position && bot.entity.position.distanceTo(e.position) <= radius && (wantName ? e.name === wantName : hostiles.includes(e.name)))
+        ents.sort((a, b) => bot.entity.position.distanceTo(a.position) - bot.entity.position.distanceTo(b.position))
+        const e = ents[0]
+        if (!e) res.err = 'no target in radius'
+        else {
+          res.target = e.name + '@' + Math.round(bot.entity.position.distanceTo(e.position)) + 'm'
+          const eid = e.id
+          const t0 = Date.now()
+          while (Date.now() - t0 < 40000) {
+            const cur = bot.entities[eid]
+            if (!cur) { res.killed = true; break }
+            if (bot.health <= 7) { res.err = 'low hp abort ' + Math.round(bot.health); break }
+            try { await bot.lookAt(cur.position.offset(0, 1.2, 0), true) } catch (_) {}
+            try { bot.attack(cur) } catch (_) {}
+            await sleep(650)
+            try { const d = bot.entity.position.distanceTo(cur.position); bot.setControlState('forward', d > 3.2) } catch (_) {}
+          }
+          try { bot.setControlState('forward', false) } catch (_) {}
+          res.ok = !!res.killed
+          if (!res.killed && !res.err) res.err = 'timeout'
+        }
+      } catch (e2) { res.err = String(e2.message || e2).slice(0, 160) }
+      try { writeBrainState() } catch (_) {}
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'attack', ok: res.ok, err: res.err, target: res.target, killed: res.killed, hp: bot.health }) } catch (_) {}
+      log('attack done', JSON.stringify(res).slice(0, 220))
+    }
+    else if (cmd.act === 'fish') {
+      const res = { ok: false, err: '', casts: 0, bites: 0, caught: {} }
+      try {
+        try { await equipHandVerified('fishing_rod') } catch (_) {}
+        if (!bot.heldItem || bot.heldItem.name !== 'fishing_rod') res.err = 'no fishing_rod held'
+        else {
+          const wantC = Math.min(cmd.count || 5, 64)
+          const invMap = () => { const m = {}; try { for (const i of bot.inventory.items()) m[i.name] = (m[i.name] || 0) + i.count } catch (_) {} return m }
+          for (let ci = 0; ci < wantC; ci++) {
+            if (!bot || !bot.entity) break
+            try { bot.activateItem() } catch (_) { break }
+            res.casts++
+            await sleep(700)
+            const findBobber = () => Object.values(bot.entities || {}).find(e => e && e.position && /bobber/i.test(e.name || ''))
+            let bob = null
+            const t0 = Date.now()
+            while (Date.now() - t0 < 3000 && !bob) { bob = findBobber(); if (!bob) await sleep(120) }
+            if (!bob) { try { bot.activateItem() } catch (_) {} await sleep(400); continue }
+            const bid = bob.id
+            let prevY = bob.position.y, prevT = Date.now(), bite = false
+            const t1 = Date.now()
+            while (Date.now() - t1 < 60000) {
+              const b = bot.entities[bid]
+              if (!b) break
+              await sleep(90)
+              const now = Date.now()
+              if (b.position.y < prevY - 0.12 && now - prevT < 350) { bite = true; break }
+              prevY = b.position.y; prevT = now
+            }
+            const beforeInv = invMap()
+            try { bot.activateItem() } catch (_) {}
+            if (bite) res.bites++
+            await sleep(900)
+            const afterInv = invMap()
+            for (const k in afterInv) { const d = afterInv[k] - (beforeInv[k] || 0); if (d > 0) res.caught[k] = (res.caught[k] || 0) + d }
+            await sleep(500)
+            try { await bot.look(bot.entity.yaw || 0, 0.35, true) } catch (_) {}
+          }
+          res.ok = true
+        }
+      } catch (e) { res.err = String(e.message || e).slice(0, 160) }
+      try { writeBrainState() } catch (_) {}
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'fish', ok: res.ok, err: res.err, casts: res.casts, bites: res.bites, caught: res.caught })
+      log('fish done', JSON.stringify(res).slice(0, 260))
+    }
     else if (cmd.act === 'tunnel') {
       const Vec3 = require('vec3').Vec3
       let tdx = cmd.dx || 0, tdz = cmd.dz || 0
@@ -1628,7 +1764,7 @@ async function handle(cmd) {
             if (!failedOre.has(key)) { foundOre = cand; break scanloop }
           }
         }
-        if (foundOre) {
+        if (foundOre && !(bot.canSeeBlock && !bot.canSeeBlock(foundOre))) {
           const ok = await digRaw(foundOre)
           log('TUNNEL ore', foundOre.name, 'at', foundOre.position.toString(), ok ? 'MINED' : 'FAIL')
           if (ok) {
