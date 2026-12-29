@@ -37,6 +37,7 @@ function brainWrite(file, obj) {
 async function runCmd(cmd) {
   const list = Array.isArray(cmd) ? cmd : [cmd]
   for (const c of list) { try { await handle(c) } catch (_) {} }
+  writeBrainState()
   brainWrite('brainresult.json', { forTs: (list[list.length - 1] && list[list.length - 1].ts) || Date.now(), acts: list.map(c => c.act), doneAt: Date.now() })
 }
 function chatText(n) {
@@ -301,6 +302,7 @@ function pmCommand(rawText) {
       rq.end(body)
     }
   } catch (_) {}
+  try { writeBrainState() } catch (_) {}
   // emergency stop only - everything else waits for the assistant brain, no guessing
   if (/\bstop\b/.test(t) || /\bhalt\b/.test(t) || t.includes('cancel') || t.includes('abort')) {
     try { bot.pathfinder.setGoal(null); clearControls() } catch (_) {}
@@ -529,7 +531,7 @@ async function handle(cmd) {
       if (!target && cmd.x !== undefined) target = bot.entity.position.offset(cmd.x || 0, 0, cmd.z || 0)
       if (target) {
         log('goto ->', target.x, target.y, target.z)
-        const ok = await navigateTo(target.x, target.y, target.z, { range: cmd.range || 2, timeout: cmd.timeout || 180, step: cmd.step || 18 })
+        const ok = await navigateTo(target.x, target.y, target.z, { range: cmd.range || 2, timeout: Math.min(cmd.timeout || 15, 20), step: cmd.step || 18 })
         log('goto done ok=', ok, 'pos', bot.entity.position.toString())
       }
     } else if (cmd.act === 'follow') {
@@ -594,14 +596,18 @@ async function handle(cmd) {
         const food = bot.inventory.items().find(x => /cooked_beef|cooked_porkchop|bread|cooked_chicken|baked_potato|beef|porkchop/.test(x.name) && !x.name.includes('raw'))
         if (!food) { log('eat: no food'); break }
         await bot.equip(food, 'hand')
-        await bot.activateItem()
-        await sleep(1800)
-        try { bot.deactivateItem() } catch (_) {}
-        log('eat: ate', food.name, 'hp', bot.health)
-        await sleep(400)
-        if (bot.health >= 20) break
+        try {
+          if (typeof bot.consume === 'function') await bot.consume()
+          else { await bot.activateItem(); await sleep(2000); try { bot.deactivateItem() } catch (_) {} }
+        } catch (e) {
+          log('eat consume err', e.message)
+          try { await bot.activateItem(); await sleep(2000); try { bot.deactivateItem() } catch (_) {} } catch (_) {}
+        }
+        log('eat: ate', food.name, 'food', bot.food, 'hp', bot.health)
+        await sleep(300)
+        if (bot.food >= 18) break
       }
-      log('eat done hp', bot.health)
+      log('eat done food', bot.food, 'hp', bot.health)
     }
     else if (cmd.act === 'gear') { await equipGear(); log('gear done') }
     else if (cmd.act === 'digat') {
@@ -628,7 +634,7 @@ async function handle(cmd) {
           const far = scan(24, 6)
           if (far) {
             log('digat: heading to nearest', far.name, 'at', far.position.toString())
-            try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 25000) } catch (_) {}
+            try { await gotoOnce(far.position.x, far.position.y, far.position.z, 2, 12000) } catch (_) {}
             target = scan(radius, 4)
           }
         }
@@ -656,7 +662,7 @@ async function handle(cmd) {
         log('digat result', ok, target.name)
         if (!ok) break
         got++
-        try { await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 5000) } catch (_) {}
+        try { const hasItem = Object.values(bot.entities).some(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 3.5); if (hasItem) await gotoOnce(tpos.x, tpos.y, tpos.z, 0, 3000) } catch (_) {}
         await sleep(300)
       }
       log('digat done got', got, 'pos', bot.entity.position.toString())
@@ -855,7 +861,7 @@ async function handle(cmd) {
       else {
         const n = cmd.count || 1
         try {
-          try { await bot.lookAt(bot.entity.position.offset(0, 0.5, -6), true) } catch (_) {}
+          try { const qq = findNamed('quack'); if (qq) await bot.lookAt(qq.position.offset(0, 1.2, 0), true); else await bot.lookAt(bot.entity.position.offset(0, 0.5, -6), true) } catch (_) {}
           try { bot.setControlState('sprint', true); bot.setControlState('forward', true); log('toss: sprinting while dropping') } catch (_) {}
           await bot.toss(it.type, it.metadata, n)
           log('toss tossed', n, it.name, 'for quack - dropped mid-stride')
@@ -1179,7 +1185,7 @@ setInterval(async () => {
 }, 1000)
 
 // ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
-setInterval(() => {
+function writeBrainState() {
   try {
     if (!bot || !spawnedFlag || !bot.entity) return
     const p = bot.entity.position
@@ -1191,7 +1197,8 @@ setInterval(() => {
     } catch (_) {}
     brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near })
   } catch (_) {}
-}, 15000)
+}
+setInterval(writeBrainState, 15000)
 
 setInterval(() => {
   try {
