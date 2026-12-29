@@ -1264,11 +1264,12 @@ async function handle(cmd) {
       log('mineblock done')
     }
     else if (cmd.act === 'craftchain') {
-      const mcData = require('minecraft-data')(bot.version)
+      const mcData = (() => { try { return require('minecraft-data')(bot.version) } catch (_) { return null } })()
+      let nameCache = null
       const wantItem = cmd.item, wantCount = Math.min(cmd.count || 1, 64)
       const invCount = (nm) => { let n = 0; try { for (const i of bot.inventory.items()) if (i.name === nm) n += i.count } catch (_) {} return n }
-      const idOf = (nm) => { const it = mcData.itemsByName[nm]; return it ? it.id : null }
-      const nameOf = (id) => { const it = mcData.itemsById[id]; return it ? it.name : null }
+      const idOf = (nm) => { try { const it = mcData ? mcData.itemsByName[nm] : bot.registry.itemsByName[nm]; return it ? it.id : null } catch (_) { return null } }
+      const nameOf = (id) => { try { if (!nameCache) { nameCache = {}; const srcTab = mcData ? mcData.itemsByName : bot.registry.itemsByName; for (const it2 of Object.values(srcTab)) nameCache[it2.id] = it2.name } return nameCache[id] || null } catch (_) { return null } }
       const findTable = () => { try { return bot.findBlock({ matching: (b) => b && b.name === 'crafting_table', maxDistance: 24 }) } catch (_) { return null } }
       const placeTable = async () => {
         const it = bot.inventory.items().find(i => i.name === 'crafting_table')
@@ -1655,7 +1656,7 @@ try {
   const srv = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('barbs ok') })
   srv.listen(port, '0.0.0.0', () => log('keepalive http server on', port))
   const selfUrl = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL || 'https://barbs.fadehost.app/'
-  const pingSelf = () => { try { http.get(selfUrl, r => { r.resume() }).on('error', () => {}) } catch (_) {} }
-  setInterval(pingSelf, 240000)
-  setTimeout(pingSelf, 20000)
+  const pingSelf = () => { try { const lib = selfUrl.startsWith('https') ? require('https') : http; const rq = lib.get(selfUrl, r => { r.resume() }); rq.on('error', () => {}) } catch (_) {} }
+  setInterval(pingSelf, 120000)
+  setTimeout(pingSelf, 5000)
 } catch (e) { try { log('http keepalive err', e.message) } catch (_) {} }
