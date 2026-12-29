@@ -152,12 +152,13 @@ async function rawCraft2x2(recipe, crafts) {
     let gi = 0
     for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 4) { cells.push({ slot: 1 + gi, id: ing.id, n: ing.count || 1 }); gi++ } }
   }
-  if (!cells.length) return 0
-  const resultId = recipe.result.id, resultCount = recipe.result.count || 1
   globalThis.__craftDbg = []
+  snapDbg('enter cells=' + JSON.stringify(cells) + ' result=' + (recipe.result ? recipe.result.id + 'x' + (recipe.result.count || 1) : '?') + ' crafts=' + crafts + ' inShape=' + (recipe.inShape ? JSON.stringify(recipe.inShape.length) : '-') + ' ingr=' + (recipe.ingredients ? recipe.ingredients.length : '-'))
+  if (!cells.length) { snapDbg('FAIL no cells'); return 0 }
+  const resultId = recipe.result.id, resultCount = recipe.result.count || 1
   const need0 = {}
   for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
-  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { log('rawcraft: missing ingredient', idS); return 0 } }
+  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
   await normalizeInvWindow()
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
@@ -1072,7 +1073,8 @@ async function handle(cmd) {
         const recs = bot.recipesAll(itDef.id, 0, null).filter(r => !r.requiresTable)
         const before = invCountById(itDef.id)
         if (recs.length) {
-          const made = await rawCraft2x2(recs[0], Math.ceil(wantC / (recs[0].result.count || 1)))
+          let made = 0
+          try { made = await rawCraft2x2(recs[0], Math.ceil(wantC / (recs[0].result.count || 1))) } catch (e) { res = { ok: false, err: 'throw ' + String(e.message || e).slice(0, 160), dbg: (globalThis.__craftDbg || []).slice(-24) } }
           res = { ok: invCountById(itDef.id) >= before + wantC, made, before, after: invCountById(itDef.id), dbg: (globalThis.__craftDbg || []).slice(-24) }
         } else res = { ok: false, err: 'no 2x2 recipe' }
       }
