@@ -1087,6 +1087,21 @@ setInterval(async () => {
   } catch (_) {}
 }, 1000)
 
+// ---- periodic SNAP: continuous text feed of what barbs senses, for the assistant ----
+setInterval(() => {
+  try {
+    if (!bot || !spawnedFlag || !bot.entity) return
+    const p = bot.entity.position
+    let near = ''
+    try {
+      const es = Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && p.distanceTo(e.position) <= 32)
+      es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
+      near = es.slice(0, 4).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
+    } catch (_) {}
+    log('SNAP pos (' + p.x.toFixed(1) + ',' + p.y.toFixed(1) + ',' + p.z.toFixed(1) + ') hp ' + Math.round(bot.health) + ' food ' + Math.round(bot.food) + ' inv ' + bot.inventory.items().map(i => i.name + 'x' + i.count).join(',') + ' near ' + (near || 'none'))
+  } catch (_) {}
+}, 60000)
+
 // ---- tiny HTTP server + self-ping: keeps free web-app instances from idle-sleep ----
 try {
   const http = require('http')
