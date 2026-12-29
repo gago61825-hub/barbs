@@ -2,7 +2,7 @@ const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const fs = require('fs')
 const CMD = './cmd.json'
-const PASSWORD = process.env.BOT_PASS || 'KERVINkupal136'
+const PASSWORD = process.env.BOT_PASS || ''
 
 let bot = null
 let loggedIn = false
