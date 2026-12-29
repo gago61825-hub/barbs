@@ -209,7 +209,7 @@ function connect() {
         setTimeout(() => { try { if (bot) { bot.chat('/tpaccept'); log('auto-accept: /tpaccept sent') } } catch (_) {} }, 1200)
       }
     }
-    if (s.includes('successful login') || s.includes('successfully log') || s.includes('you are now logged in') || s.includes('already logged in')) loggedIn = true
+    if (s.includes('successful login') || s.includes('successfully log') || s.includes('you are now logged in') || s.includes('already logged') || s.includes('do not want to login next time')) loggedIn = true
     if (!loggedIn && !registered && (s.includes('not registered') || s.includes('please register') || s.includes('/register <'))) {
       try { bot.chat('/register ' + PASSWORD + ' ' + PASSWORD); registered = true; lastAuthSend = now; log('sent /register') } catch (e) {}
     } else if (now - lastAuthSend >= 3000) {
