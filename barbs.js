@@ -256,94 +256,40 @@ function clearControls() { for (const c of ['forward', 'back', 'left', 'right', 
 function pmCommand(rawText) {
   if (!bot || !bot.entity) return
   const raw = String(rawText || '').trim()
+  if (!raw) return
   const t = raw.toLowerCase()
   const now = Date.now()
-  if (['expanding ceiling', 'getting wood', 'following you', 'tpa-ing', 'eating', 'equipping gear', 'dropping half', 'stopped', 'unknown command', 'commands:', 'pos ', 'on my way', 'digging up', 'hi quack', 'anytime', "sorry, i don't know how to"].some(p => t.startsWith(p))) return
+  if (['expanding ceiling', 'getting wood', 'following you', 'tpa-ing', 'eating', 'equipping gear', 'dropping half', 'stopped', '[brain]', 'hi quack', 'anytime'].some(p => t.startsWith(p))) return
   if (t === lastPmText && now - lastPmAt < 5000) return
   lastPmText = t; lastPmAt = now
-  log('PMCMD from quack:', raw)
-  const reply = (m) => { try { bot.chat('/msg quack ' + m) } catch (_) {} }
-  const run = (cmd) => { handle(cmd).catch(e => log('PMCMD handle err', e.message)) }
-  const HELP = 'commands: status, wood, follow, come here, tpa, eat, gear, give beef, expand up, dig up, go to x y z, stop, help - or just say it in plain words'
-  const CANT = "sorry, i don't know how to do that yet - say help"
-  const doStop = () => { try { bot.pathfinder.setGoal(null); clearControls() } catch (_) {} reply('stopped') }
-  const numNear = (max) => { const m = t.match(/\d+/); if (!m) return null; const n = parseInt(m[0], 10); return (n >= 1 && n <= max) ? n : null }
-  const parseCoords = () => {
-    const m = t.match(/(-?\d+)\s*,?\s+(-?\d+)\s*,?\s+(-?\d+)/) || t.match(/(-?\d+)\s*,?\s+(-?\d+)/)
-    if (!m) return null
-    const nums = m.slice(1).map(Number)
-    if (nums.some(n => !isFinite(n) || Math.abs(n) > 30000000)) return null
-    if (nums.length === 3) {
-      const [x, y, z] = nums
-      if (y < -70 || y > 340) return { x: nums[0], z: nums[1] }
-      return { x, y, z }
+  log('PMINCOMING from quack:', raw)
+  // forward to brain inbox (pmqueue.json on the cmd host) so the assistant reads every PM verbatim
+  try {
+    const q = (globalThis.__pmQ ||= [])
+    q.push({ ts: now, from: 'quack', text: raw })
+    if (q.length > 20) q.splice(0, q.length - 20)
+    const pollUrl = process.env.CMD_POLL_URL || ''
+    const key = process.env.CMD_API_KEY || ''
+    if (pollUrl && key && pollUrl.includes('/files/contents')) {
+      let writeUrl = pollUrl.replace('/files/contents', '/files/write').replace(/([?&]file=)[^&]*/, '$1pmqueue.json')
+      if (!writeUrl.includes('pmqueue.json')) writeUrl += (writeUrl.includes('?') ? '&' : '?') + 'file=pmqueue.json'
+      const lib = writeUrl.startsWith('https') ? require('https') : require('http')
+      const body = JSON.stringify(q)
+      const rq = lib.request(writeUrl, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'text/plain', 'Content-Length': Buffer.byteLength(body) } }, rs => { rs.resume() })
+      rq.on('error', () => {})
+      rq.setTimeout(8000, () => { try { rq.destroy() } catch (_) {} })
+      rq.end(body)
     }
-    return { x: nums[0], z: nums[1] }
+  } catch (_) {}
+  // emergency stop only - everything else waits for the assistant brain, no guessing
+  if (/\bstop\b/.test(t) || /\bhalt\b/.test(t) || t.includes('cancel') || t.includes('abort')) {
+    try { bot.pathfinder.setGoal(null); clearControls() } catch (_) {}
+    log('PMCMD emergency stop from quack')
+    try { bot.chat('/msg quack stopped.') } catch (_) {}
+    return
   }
-  const doIntent = (intent) => {
-    switch (intent) {
-      case 'stop': doStop(); return true
-      case 'status': reply('pos ' + bot.entity.position.toString() + ' hp ' + Math.round(bot.health) + ' inv ' + bot.inventory.items().map(i => i.name + 'x' + i.count).join(', ')); return true
-      case 'help': reply(HELP); return true
-      case 'expand_up': reply('expanding ceiling up one layer'); run({ act: 'expandceil' }); return true
-      case 'dig_up': { const n = numNear(8); reply('digging up' + (n ? ' x' + n : '')); run({ act: 'digup', count: n || 1 }); return true }
-      case 'wood': { const n = numNear(16); reply('getting wood'); run({ act: 'chopn', count: n || 4 }); return true }
-      case 'eat': reply('eating'); run({ act: 'eat' }); return true
-      case 'gear': reply('equipping gear'); run({ act: 'gear' }); return true
-      case 'give': reply('dropping half my beef for you'); run({ act: 'give' }); return true
-      case 'tpa': reply('tpa-ing to you'); try { bot.chat('/tpa quack') } catch (_) {} return true
-      case 'follow': reply('following you'); run({ act: 'follow', name: 'quack', range: 3 }); return true
-      case 'come': {
-        let vis = false
-        try { vis = !!findNamed('quack') } catch (_) {}
-        if (vis) { reply('following you'); run({ act: 'follow', name: 'quack', range: 3 }) }
-        else { reply('tpa-ing to you'); try { bot.chat('/tpa quack') } catch (_) {} }
-        return true
-      }
-      case 'goto': {
-        const c = parseCoords()
-        if (!c) return false
-        reply('on my way to ' + c.x + ' ' + (c.y !== undefined ? c.y + ' ' : '') + c.z)
-        run({ act: 'goto', ax: c.x, ay: c.y, az: c.z, range: 2, timeout: 300 })
-        return true
-      }
-    }
-    return false
-  }
-  // ---- safety first: stop / negation / stay ----
-  if (/\bstop\b/.test(t) || /\bhalt\b/.test(t) || t.includes('cancel') || t.includes('abort') || /^(don'?t|do not|never mind|nevermind|just wait|wait)\b/.test(t) || t.includes('stay here') || t.includes('stay put') || t.includes('stay still')) { doStop(); return }
-  // ---- help ----
-  if (t.includes('help') || t.includes('what can you do') || t.includes('commands')) { doIntent('help'); return }
-  // ---- go to coordinates ----
-  if (/\b(go|goto|head|travel|journey|walk|run|move|come|teleport|get to|take me|bring me)\b/.test(t) && parseCoords()) { if (doIntent('goto')) return }
-  // ---- expand the room upward ----
-  if (t.includes('expand') || t.includes('ceiling') || t.includes('taller') || t.includes('headroom') || t === 'up' || /raise the (roof|ceiling)/.test(t) || /higher (ceiling|room|roof)/.test(t) || /make (it|the room|the ceiling) (taller|higher|bigger)/.test(t)) { doIntent('expand_up'); return }
-  // ---- dig straight up ----
-  if (/dig up|mine up|dig upward|mine upward|dig straight up/.test(t)) { doIntent('dig_up'); return }
-  // ---- give food to sender (verb-led, beats eat) ----
-  if (/\b(give|hand|drop|throw|toss|share|pass)\b/.test(t) && /beef|food|meat|steak|eat/.test(t)) { doIntent('give'); return }
-  // ---- eat ----
-  if (t.includes('eat') || t.includes('hungry') || t.includes('starv') || t.includes('feed yourself') || t.includes('snack')) { doIntent('eat'); return }
-  // ---- bare give triggers (old behavior) ----
-  if (t.includes('half') || t.includes('beef')) { doIntent('give'); return }
-  // ---- come to sender (follow if visible, else tpa) ----
-  if (t.includes('come here') || t.includes('come to me') || t === 'come' || t.includes('get over here')) { doIntent('come'); return }
-  // ---- teleport to sender ----
-  if (t.includes('tpa') || /\btp\b/.test(t) || t.includes('teleport to me') || t.includes('teleport here')) { doIntent('tpa'); return }
-  // ---- follow ----
-  if (t.includes('follow') || t.includes('stick with me') || t.includes('stay close') || t.includes('come with me')) { doIntent('follow'); return }
-  // ---- wood ----
-  if (/wood|chop|timber|lumber/.test(t) || /\btrees?\b/.test(t) || /\blogs?\b/.test(t)) { doIntent('wood'); return }
-  // ---- gear ----
-  if (/gear|equip|armor|armour|get dressed|arm up/.test(t) || /\bwear\b/.test(t)) { doIntent('gear'); return }
-  // ---- status ----
-  if (/status|where are you|how are you|how much|what do you have|inventory|your stuff|health|hunger|position/.test(t) || /\bcoords?\b/.test(t) || t.includes('what are you doing')) { doIntent('status'); return }
-  // ---- smalltalk ----
-  if (/^(hi+|hey+|hello|yo|sup|hiya|good morning|good evening)\b/.test(t)) { reply('hi quack - say help if you need my commands'); return }
-  if (/^(thank|thanks|thx|ty|good job|nice one)\b/.test(t)) { reply('anytime'); return }
-  reply(CANT)
+  try { bot.chat('/msg quack [brain] received. checking now.') } catch (_) {}
 }
-
 async function gotoOnce(x, y, z, range, timeoutMs) {
   try {
     const p = bot.pathfinder.goto(new goals.GoalNear(x, y, z, range))
