@@ -147,10 +147,10 @@ async function rawCraft2x2(recipe, crafts) {
   if (recipe.inShape && recipe.inShape.length) {
     const h = recipe.inShape.length, w = Math.max(...recipe.inShape.map(r => r.length))
     if (h > 2 || w > 2) return 0
-    recipe.inShape.forEach((row, r) => row.forEach((c, cc) => { if (c && c.id >= 0) cells.push({ slot: 1 + r * 2 + cc, id: c.id, n: c.count || 1 }) }))
+    recipe.inShape.forEach((row, r) => row.forEach((c, cc) => { if (c && c.id >= 0) cells.push({ slot: 1 + r * 2 + cc, id: c.id, n: (c.count && c.count > 0 ? c.count : 1) }) }))
   } else if (recipe.ingredients) {
     let gi = 0
-    for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 4) { cells.push({ slot: 1 + gi, id: ing.id, n: ing.count || 1 }); gi++ } }
+    for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 4) { cells.push({ slot: 1 + gi, id: ing.id, n: (ing.count && ing.count > 0 ? ing.count : 1) }); gi++ } }
   }
   globalThis.__craftDbg = []
   snapDbg('enter cells=' + JSON.stringify(cells) + ' result=' + (recipe.result ? recipe.result.id + 'x' + (recipe.result.count || 1) : '?') + ' crafts=' + crafts + ' inShape=' + (recipe.inShape ? JSON.stringify(recipe.inShape.length) : '-') + ' ingr=' + (recipe.ingredients ? recipe.ingredients.length : '-'))
@@ -185,6 +185,7 @@ async function rawCraft2x2(recipe, crafts) {
       if (!okAll) break
       if (curItem()) {
         s = invSlotOfItemId(c.id)
+        if (s < 0) s = firstEmptyInvSlot()
         if (s >= 0) await clickVerify(s, 0, 0, () => !curItem(), 3)
         snapDbg('returnrest')
       }
