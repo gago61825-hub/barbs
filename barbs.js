@@ -143,8 +143,8 @@ async function clickVerify(slot, button, mode, pred, tries, winId) {
   }
   return false
 }
-function winCountById(win, id) { let n = 0; for (let s = 10; s <= 45 && s < win.slots.length; s++) { const it = win.slots[s]; if (it && it.type === id) n += it.count } return n }
-function firstEmptyWinSlot(win) { for (let s = 10; s <= 45 && s < win.slots.length; s++) if (!win.slots[s]) return s; return -1 }
+function winCountById(win, id) { let n = 0; const s0 = win.inventoryStart !== undefined ? win.inventoryStart : 10; for (let s = s0; s < win.slots.length; s++) { const it = win.slots[s]; if (it && it.type === id) n += it.count } return n }
+function firstEmptyWinSlot(win) { const s0 = win.inventoryStart !== undefined ? win.inventoryStart : 10; for (let s = s0; s < win.slots.length; s++) if (!win.slots[s]) return s; return -1 }
 async function normalizeWindowW(wid) {
   const win = bot.currentWindow
   if (!win || win.id !== wid) return
@@ -1148,7 +1148,7 @@ async function handle(cmd) {
           if (!ores[bb.name].nearest || d < ores[bb.name].nearest.d) ores[bb.name].nearest = { x: bx, y: by, z: bz, d }
         }
       }
-      const out = { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), around, eyeLevel: eyeB ? eyeB.name : '?', ents, ores }
+      const out = { ts: Date.now(), timeOfDay: (bot.time && bot.time.timeOfDay) || -1, pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), around, eyeLevel: eyeB ? eyeB.name : '?', ents, ores }
       brainWrite('brainscan.json', out)
       log('SCANALL pos', out.pos.join(','), 'hp', out.hp, 'food', out.food, 'ores', JSON.stringify(ores))
     }
@@ -1189,7 +1189,7 @@ async function handle(cmd) {
           if (arr.length > 4) arr.length = 4
         }
       }
-      const out = { ts: Date.now(), pos: [base.x, base.y, base.z], exposedOnly, counts, nearest: found }
+      const out = { ts: Date.now(), timeOfDay: (bot.time && bot.time.timeOfDay) || -1, pos: [base.x, base.y, base.z], exposedOnly, counts, nearest: found }
       for (const t of targets) if (counts[t]) log('XRAY', t, 'x' + counts[t], JSON.stringify(found[t]))
       log('XRAY done center', base.toString(), 'radius', rad, 'exposedOnly', exposedOnly)
       brainWrite('brainxray.json', out)
@@ -1601,6 +1601,7 @@ async function handle(cmd) {
       const t0inv = {}
       try { for (const i of bot.inventory.items()) t0inv[i.name] = (t0inv[i.name] || 0) + i.count } catch (_) {}
       let dugSteps = 0, oresMined = 0, aborted = ''
+      let stepLastPos = null
       const failedOre = new Set()
       const walkDir = async (wx, wz, ms) => {
         try {
@@ -1614,6 +1615,9 @@ async function handle(cmd) {
         if (!bot || !bot.entity) { aborted = 'offline'; break }
         lastCmdRealAt = Date.now()
         const bp = bot.entity.position.floored()
+        if (inLobbyPos()) { aborted = 'lobby (death/respawn?)'; break }
+        if (stepLastPos && bot.entity.position.distanceTo(stepLastPos) > 8) { aborted = 'teleport/death detected'; break }
+        stepLastPos = bot.entity.position.clone()
         let foundOre = null
         scanloop:
         for (let ox = -2; ox <= 2; ox++) for (let oz = -2; oz <= 2; oz++) for (let oy = -1; oy <= 2; oy++) {
