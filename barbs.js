@@ -143,7 +143,7 @@ function connect() {
   bot = mineflayer.createBot({
     host: '216.163.186.109',
     username: 'barbs',
-    version: '1.21.4',
+    version: '1.21.11',
     auth: 'offline',
     brand: 'minecraft',
     checkTimeoutInterval: 180000
