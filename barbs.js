@@ -52,12 +52,12 @@ async function rawPlace(refPos, faceVec, expectName) {
   if (!bot || !bot.heldItem) return { acked: false, verified: false, ms: 0, err: 'no held item' }
   const seq = nextSeq()
   try { await bot.lookAt(refPos.offset(0.5 + faceVec.x * 0.5, 0.5 + faceVec.y * 0.5, 0.5 + faceVec.z * 0.5), true) } catch (_) {}
-  await sleep(130)
+  await sleep(210)
   let ackResolve = null
   const ackP = new Promise(r => { ackResolve = r })
   const onAck = (pk) => { if (pk && pk.sequenceId === seq) { try { ackResolve(true) } catch (_) {} } }
   try { bot._client.on('acknowledge_player_digging', onAck) } catch (_) {}
-  try { bot._client.write('look', { yaw: bot.entity.yaw, pitch: bot.entity.pitch, flags: 0 }) } catch (_) {}
+  // no manual look packet: entity.yaw is radians, protocol wants degrees (physics sends correct look)
   try {
     bot._client.write('block_place', {
       hand: 0, location: refPos, direction: faceToDir(faceVec),
@@ -83,6 +83,9 @@ async function rawPlace(refPos, faceVec, expectName) {
   return { acked: !!acked, verified, ms: Date.now() - t0, seq, held: bot.heldItem ? bot.heldItem.name : 'none' }
 }
 const PLANK_IDS = new Set([36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47])
+function sidRecord(winId, sid) { if (sid === undefined || sid === null) return; const w = (winId === undefined || winId === null) ? 0 : winId; if (!globalThis.__sidByWin) globalThis.__sidByWin = {}; globalThis.__sidByWin[w] = sid; if (w === 0) globalThis.__lastStateId = sid }
+function sidFor(w) { const m = globalThis.__sidByWin || {}; return m[w] !== undefined ? m[w] : (globalThis.__lastStateId || 0) }
+function bindSidListeners() { if (!bot || !bot._client || bot.__sidBound2) return; bot.__sidBound2 = true; try { bot._client.on('set_slot', pk => sidRecord(pk && pk.windowId, pk && pk.stateId)) } catch (_) {} try { bot._client.on('window_items', pk => sidRecord(pk && pk.windowId, pk && pk.stateId)) } catch (_) {} try { bot._client.on('set_cursor_item', pk => sidRecord(0, pk && pk.stateId)) } catch (_) {} try { const _w = bot._client.write.bind(bot._client); bot._client.write = (n, p, ...rest) => { try { if (n === 'window_click' && p && p.stateId !== -1 && p.stateId !== undefined) { const m = globalThis.__sidByWin || {}; const w = p.windowId || 0; if (m[w] !== undefined) p.stateId = m[w] } } catch (_) {} return _w(n, p, ...rest) } } catch (_) {} }
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
 function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, components: [], removeComponents: [] } : null }
 async function syncInvWindow() {
@@ -99,27 +102,27 @@ async function syncInvWindow() {
   })
 }
 async function rawClick(slot, button, cursorClaim, mode) {
-  const before = globalThis.__lastStateId || 0
+  const before = sidFor(0)
   bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null })
   const t0 = Date.now()
-  while (Date.now() - t0 < 700) { if ((globalThis.__lastStateId || 0) !== before) return true; await sleep(12) }
-  return (globalThis.__lastStateId || 0) !== before
+  while (Date.now() - t0 < 700) { if ((sidFor(0)) !== before) return true; await sleep(12) }
+  return (sidFor(0)) !== before
 }
 function curItem() { try { return bot.inventory.selectedItem || null } catch (_) { return null } }
 function snapDbg(tag) {
   try {
     const s = i => { const it = bot.inventory.slots[i]; return it ? it.type + 'x' + it.count : '-' }
     const cu = curItem()
-    globalThis.__craftDbg.push(tag + ' s0=' + s(0) + ' s1=' + s(1) + ' s2=' + s(2) + ' s3=' + s(3) + ' s4=' + s(4) + ' cur=' + (cu ? cu.type + 'x' + cu.count : '-') + ' sid=' + (globalThis.__lastStateId || 0))
+    globalThis.__craftDbg.push(tag + ' s0=' + s(0) + ' s1=' + s(1) + ' s2=' + s(2) + ' s3=' + s(3) + ' s4=' + s(4) + ' cur=' + (cu ? cu.type + 'x' + cu.count : '-') + ' sid=' + (sidFor(0)))
   } catch (_) {}
 }
 async function clickVerify(slot, button, mode, pred, tries) {
   tries = tries || 3
   for (let t = 0; t < tries; t++) {
-    const before = globalThis.__lastStateId || 0
+    const before = sidFor(0)
     try { bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: null }) } catch (_) { break }
     const t0 = Date.now()
-    while (Date.now() - t0 < 350) { if ((globalThis.__lastStateId || 0) !== before) break; await sleep(12) }
+    while (Date.now() - t0 < 350) { if ((sidFor(0)) !== before) break; await sleep(12) }
     await syncInvWindow()
     try { if (pred()) return true } catch (_) {}
   }
@@ -156,9 +159,10 @@ async function rawCraft2x2(recipe, crafts) {
     let gi = 0
     for (const ing of recipe.ingredients) { if (ing.id >= 0 && gi < 4) { cells.push({ slot: 1 + gi, id: ing.id, n: (ing.count && ing.count > 0 ? ing.count : 1) }); gi++ } }
   }
+  globalThis.__craftActive = true
   globalThis.__craftDbg = []
   snapDbg('enter cells=' + JSON.stringify(cells) + ' result=' + (recipe.result ? recipe.result.id + 'x' + (recipe.result.count || 1) : '?') + ' crafts=' + crafts + ' inShape=' + (recipe.inShape ? JSON.stringify(recipe.inShape.length) : '-') + ' ingr=' + (recipe.ingredients ? recipe.ingredients.length : '-'))
-  if (!cells.length) { snapDbg('FAIL no cells'); return 0 }
+  if (!cells.length) { snapDbg('FAIL no cells'); globalThis.__craftActive = false; return 0 }
   const resultId = recipe.result.id, resultCount = recipe.result.count || 1
   await normalizeInvWindow()
   snapDbg('afterNormalize')
@@ -166,7 +170,7 @@ async function rawCraft2x2(recipe, crafts) {
   snapDbg('subs cells=' + cells.map(c => c.id).join(',') + ' have36=' + invCountById(36) + ' have39=' + invCountById(39) + ' have41=' + invCountById(41) + ' have137=' + invCountById(137))
   const need0 = {}
   for (const c of cells) need0[c.id] = (need0[c.id] || 0) + c.n
-  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); return 0 } }
+  for (const idS of Object.keys(need0)) { if (invCountById(+idS) < need0[idS]) { snapDbg('FAIL missing ingr ' + idS + ' have ' + invCountById(+idS) + ' need ' + need0[idS]); log('rawcraft: missing ingredient', idS); globalThis.__craftActive = false; return 0 } }
   let made = 0
   for (let ci = 0; ci < crafts; ci++) {
     const before = invCountById(resultId)
@@ -212,6 +216,8 @@ async function rawCraft2x2(recipe, crafts) {
     if (gained > 0) made += gained
     else { await normalizeInvWindow(); break }
   }
+  globalThis.__craftActive = false
+  await syncInvWindow()
   return made
 }
 async function runCmd(cmd) {
@@ -355,7 +361,7 @@ function connect() {
   bot.on('spawn', () => {
     spawnedFlag = true
     connSpawned = true
-    if (!bot.__sidBound) { bot.__sidBound = true; try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
+    bindSidListeners()
     try { const q = findNamed('quack'); metUp = !!(q && bot.entity.position.distanceTo(q.position) < 5) } catch (_) {}
     reconnects = 0
     if (!bot.inventory.items().some(i => i.name === 'recovery_compass')) wantMode = 'survival'
@@ -1106,7 +1112,7 @@ async function handle(cmd) {
           else {
             const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
             let rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table')
-            if (!rp.verified) { await sleep(350); rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table') }
+            if (!rp.verified) { await sleep(900); let lagOk = false; try { const lb = bot.blockAt(ref.position.plus(fv)); lagOk = !!(lb && lb.name === (cmd.item || 'crafting_table')) } catch (_) {} if (lagOk) { rp.verified = true } else if (bot.inventory.items().some(i => i.name === (cmd.item || 'crafting_table'))) { rp = await rawPlace(ref.position, fv, cmd.item || 'crafting_table') } }
             const tgt = ref.position.plus(fv)
             let afterN = '?'
             try { const ab = bot.blockAt(tgt); afterN = ab ? ab.name : 'null' } catch (_) {}
@@ -1888,7 +1894,7 @@ async function reflexTick() {
   tickRun = true
   try {
     if (!bot || !bot.entity || !spawnedFlag || globalThis.__reflexOn === false) return
-    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} try { bot._client.on('set_slot', pk => { if (pk && pk.stateId !== undefined && (pk.windowId === 0 || pk.windowId === undefined)) globalThis.__lastStateId = pk.stateId }) } catch (_) {} try { bot._client.on('window_items', pk => { if (pk && pk.stateId !== undefined && (pk.windowId === 0 || pk.windowId === undefined)) globalThis.__lastStateId = pk.stateId }) } catch (_) {} }
+    if (!bot.__reflBound) { bot.__reflBound = true; globalThis.__lastHp = bot.health; try { bot.on('health', onHealthEvent) } catch (_) {} bindSidListeners() }
     if (inLobbyPos()) { if (reflexSwim) { reflexSwim = false; try { bot.setControlState('jump', false) } catch (_) {} } return }
     const p = bot.entity.position, now = Date.now()
     const feet = p.floored()
@@ -2039,8 +2045,8 @@ async function reflexTick() {
       if (!reflexBusy && (bot.food <= 14 || (bot.health <= 12 && bot.food <= 18)) && now - lastEatTry > 30000) {
         reflexBusy = true
         reflexEatSeq().catch(() => {}).finally(() => { reflexBusy = false })
-      } else if (!reflexBusy) {
-        // pickup reflex: loose items within 3m
+      } else if (!reflexBusy && !globalThis.__curStep && !globalThis.__craftActive) {
+        // pickup reflex: loose items within 3m (skipped while a brain cmd/craft runs - mid-sequence pickup desyncs cursor)
         try {
           const it = Object.values(bot.entities).find(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 4.5)
           if (it) {
