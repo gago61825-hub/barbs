@@ -263,6 +263,7 @@ async function equipHandVerified(wantName) {
   let wantId = null
   try { const md = require('minecraft-data')(bot.version); const d = md.itemsByName[wantName]; if (d) wantId = d.id } catch (_) {}
   if (wantId === null) return false
+  try { if (bot.heldItem && bot.heldItem.type === wantId) return true } catch (_) {}
   const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
   try { await normalizeInvWindow() } catch (_) {}
   try { await syncInvWindow() } catch (_) {}
@@ -665,7 +666,7 @@ async function equipBestFor(block) {
     else if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) want = items.find(i => i.name.endsWith('_pickaxe'))
     else if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) want = items.find(i => i.name.endsWith('_shovel'))
     if (!want) want = items.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
-    if (want) await bot.equip(want, 'hand')
+    if (want) await equipHandVerified(want.name)
   } catch (e) {}
 }
 async function manualBurst(tx, tz, round) {
