@@ -140,7 +140,8 @@ function connect() {
     username: 'barbs',
     version: '1.21.11',
     auth: 'offline',
-    brand: 'minecraft'
+    brand: 'minecraft',
+    timeout: 120000
   })
   bot.loadPlugin(pathfinder)
 
@@ -453,10 +454,20 @@ async function digRaw(block) {
     const hasPick = bot.heldItem && bot.heldItem.name.includes('pickaxe')
     const waits = /stone|deepslate|obsidian|concrete/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
     for (const waitMs of waits) {
-      client.write('block_dig', { status: 0, location: pos, face: 1 })
+      try { bot.swingArm() } catch (_) {}
+          await sleep(120)
+          let face = 1
+          try {
+            const eye = bot.entity.position.offset(0, 1.62, 0)
+            const fdx = eye.x - (pos.x + 0.5), fdy = eye.y - (pos.y + 0.5), fdz = eye.z - (pos.z + 0.5)
+            if (Math.abs(fdx) >= Math.abs(fdy) && Math.abs(fdx) >= Math.abs(fdz)) face = fdx >= 0 ? 5 : 4
+            else if (Math.abs(fdz) >= Math.abs(fdy)) face = fdz >= 0 ? 3 : 2
+            else face = fdy >= 0 ? 1 : 0
+          } catch (_) {}
+          client.write('block_dig', { status: 0, location: pos, face })
       const t0 = Date.now()
       while (Date.now() - t0 < waitMs) { bot.swingArm(); await sleep(170 + Math.random() * 260) }
-      client.write('block_dig', { status: 2, location: pos, face: 1 })
+      client.write('block_dig', { status: 2, location: pos, face })
       await sleep(450)
       const cur = bot.blockAt(pos)
       if (!cur || cur.name !== block.name) return true
@@ -556,7 +567,17 @@ async function mineBlocks(cmd) {
           await equipBestFor(target)
           sanitizeItem(bot.heldItem)
           const client = bot._client
-          client.write('block_dig', { status: 0, location: tpos, face: 1 })
+          try { bot.swingArm() } catch (_) {}
+          await sleep(120)
+          let face = 1
+          try {
+            const eye = bot.entity.position.offset(0, 1.62, 0)
+            const fdx = eye.x - (tpos.x + 0.5), fdy = eye.y - (tpos.y + 0.5), fdz = eye.z - (tpos.z + 0.5)
+            if (Math.abs(fdx) >= Math.abs(fdy) && Math.abs(fdx) >= Math.abs(fdz)) face = fdx >= 0 ? 5 : 4
+            else if (Math.abs(fdz) >= Math.abs(fdy)) face = fdz >= 0 ? 3 : 2
+            else face = fdy >= 0 ? 1 : 0
+          } catch (_) {}
+          client.write('block_dig', { status: 0, location: tpos, face })
           const t0 = Date.now()
           while (Date.now() - t0 < 7000) {
             try { await bot.lookAt(tpos.offset(0.5, 0.5, 0.5), true) } catch (_) {}
@@ -565,7 +586,7 @@ async function mineBlocks(cmd) {
             const cur = bot.blockAt(tpos)
             if (!cur || cur.name !== target.name) { ok = true; break }
           }
-          try { client.write('block_dig', { status: 2, location: tpos, face: 1 }) } catch (_) {}
+          try { client.write('block_dig', { status: 2, location: tpos, face }) } catch (_) {}
           if (!ok) { await sleep(400); const cur = bot.blockAt(tpos); ok = !cur || cur.name !== target.name }
         } catch (e) { log('digat dig err:', e.message) }
         log('digat result', ok, target.name)
