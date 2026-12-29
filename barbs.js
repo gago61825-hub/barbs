@@ -1072,7 +1072,11 @@ async function handle(cmd) {
       const itDef = mcDataR && mcDataR.itemsByName[wantN]
       let res = { ok: false, err: 'unknown item' }
       if (itDef) {
-        const recs = bot.recipesAll(itDef.id, 0, null).filter(r => !r.requiresTable)
+        try { await syncInvWindow() } catch (_) {}
+        const recsAll2 = bot.recipesAll(itDef.id, 0, null).filter(r => !r.requiresTable)
+        const satOf = (rec) => { const need = {}; const add = (c) => { if (c && c.id >= 0) need[c.id] = (need[c.id] || 0) + ((c.count && c.count > 0) ? c.count : 1) }; if (rec.inShape && rec.inShape.length) rec.inShape.forEach(row => row.forEach(add)); else (rec.ingredients || []).forEach(add); const ks = Object.keys(need); return ks.length > 0 && ks.every(idS => invCountById(+idS) >= need[idS]) }
+        const recsSat = recsAll2.filter(satOf)
+        const recs = recsSat.length ? recsSat : recsAll2
         const before = invCountById(itDef.id)
         if (recs.length) {
           let made = 0
