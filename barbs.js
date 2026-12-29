@@ -1595,6 +1595,8 @@ async function handle(cmd) {
       log('mineblock done')
     }
     else if (cmd.act === 'craftchain') {
+      globalThis.__ccDbg = []
+      const ccLog = (m) => { try { globalThis.__ccDbg.push(String(m).slice(0, 240)) } catch (_) {} }
       const mcData = (() => { try { return require('minecraft-data')(bot.version) } catch (_) { return null } })()
       let nameCache = null
       const wantItem = cmd.item, wantCount = Math.min(cmd.count || 1, 64)
@@ -1606,7 +1608,8 @@ async function handle(cmd) {
         const it = bot.inventory.items().find(i => i.name === 'crafting_table')
         if (!it) return null
         try {
-          if (!(await equipHandVerified('crafting_table'))) return null
+          if (!(await equipHandVerified('crafting_table'))) { ccLog('placeTable equip fail'); return null }
+          ccLog('placeTable equipped')
           const p = bot.entity.position.floored()
           const Vec3 = require('vec3').Vec3
           const isAirN = n => n === 'air' || n === 'cave_air' || n === 'void_air'
@@ -1614,7 +1617,7 @@ async function handle(cmd) {
             const below = bot.blockAt(new Vec3(p.x + dx, p.y - 1, p.z + dz))
             const at = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz))
             if (below && at && !isAirN(below.name) && isAirN(at.name)) {
-              await rawPlace(below, new Vec3(0, 1, 0), 'crafting_table')
+              const _rp = await rawPlace(below, new Vec3(0, 1, 0), 'crafting_table'); ccLog('placeTable rawPlace verified=' + _rp.verified + ' acked=' + _rp.acked + ' err=' + (_rp.err || ''))
               await sleep(400)
               const t = bot.findBlock({ matching: (b) => b && b.name === 'crafting_table', maxDistance: 6 })
               if (t) return t
@@ -1631,6 +1634,7 @@ async function handle(cmd) {
         let table = findTable()
         const recipes = bot.recipesAll(id, 0, table)
         log('cc dbg', nm, 'id', id, 'nrec', recipes.length, 'table', !!table)
+        ccLog('ensure ' + nm + ' n=' + n + ' nrec=' + recipes.length + ' table=' + (table ? table.position.toString() : 'none') + ' depth=' + depth + ' trail=' + trail.join('>'))
         for (const recipe of recipes) {
           if (recipe.requiresTable && !table) { table = await placeTable(); if (!table) continue }
           const crafts = Math.ceil((n - invCount(nm)) / recipe.result.count)
@@ -1645,17 +1649,19 @@ async function handle(cmd) {
           }
           if (!ok) continue
           try {
-            if (!recipe.requiresTable) { await rawCraft2x2(recipe, crafts) } else { await Promise.race([bot.craft(recipe, crafts, table), sleep(9000)]) }
+            ccLog('tryRecipe ' + nm + ' reqTable=' + recipe.requiresTable + ' crafts=' + crafts + ' shape=' + JSON.stringify(recipe.inShape ? recipe.inShape.map(r => r.map(c => c ? c.id : -1)) : (recipe.ingredients || []).map(c => c && c.id)) + ' result=' + recipe.result.id + 'x' + recipe.result.count)
+            if (!recipe.requiresTable) { await rawCraft2x2(recipe, crafts) } else { let _done = false; let _err = ''; const _cp = bot.craft(recipe, crafts, table).then(() => { _done = true }).catch(e2 => { _done = true; _err = String((e2 && e2.message) || e2).slice(0, 180) }); await Promise.race([_cp, sleep(25000)]); ccLog('bot.craft done=' + _done + ' err=' + _err + ' have=' + invCount(nm)) }
             if (invCount(nm) >= n) return true
           } catch (e) {
             log('craftchain craft err', nm, e.message ? String(e.message).slice(0, 120) : 'err')
+            ccLog('craftchain craft err ' + nm + ' ' + (e.message ? String(e.message).slice(0, 180) : 'err'))
             try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow) } catch (_) {}
           }
         }
         return invCount(nm) >= n
       }
       const cok = await ensure(wantItem, wantCount, 0, [])
-      brainWrite('brainxray.json', { ts: Date.now(), act: 'craftchain', item: wantItem, want: wantCount, have: invCount(wantItem), ok: cok })
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'craftchain', item: wantItem, want: wantCount, have: invCount(wantItem), ok: cok, dbg: (globalThis.__ccDbg || []).slice(-30) })
       log('craftchain', wantItem, 'want', wantCount, 'have', invCount(wantItem), 'ok', cok)
     }
     else if (cmd.act === 'smelt') {
