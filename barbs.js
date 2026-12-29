@@ -265,22 +265,41 @@ async function equipHandVerified(wantName) {
   if (wantId === null) return false
   const handSlot = () => 36 + (bot.quickBarSlot || 0)
   const handType = () => { const it = bot.inventory.slots[handSlot()]; return it ? it.type : -1 }
-  if (handType() === wantId) return true
   const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
+  try { await syncInvWindow() } catch (_) {}
+  if (handType() === wantId) { try { bot.setQuickBarSlot(bot.quickBarSlot || 0) } catch (_) {} return true }
   let s = findSlot()
-  const cu0 = curItem()
-  const haveCursor = !!(cu0 && cu0.type === wantId)
-  if (s < 0 && !haveCursor) { try { await syncInvWindow() } catch (_) {} s = findSlot() }
-  if (s < 0 && !haveCursor) return false
+  if (s < 0) return false
+  if (s >= 36) {
+    try { bot.setQuickBarSlot(s - 36) } catch (_) {}
+    await sleep(250)
+    try { await syncInvWindow() } catch (_) {}
+    if (handType() === wantId) return true
+    s = findSlot(); if (s < 0) return false
+  }
   const destSlot = handSlot()
-  if (s === destSlot) return true
+  if (s === destSlot) return handType() === wantId
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
+  const cu0 = curItem()
+  const haveCursor = !!(cu0 && cu0.type === wantId)
   if (!haveCursor) { try { await bot.clickWindow(s, 0, 0) } catch (_) {} await sleep(700) }
   try { await bot.clickWindow(destSlot, 0, 0) } catch (_) {}
   await sleep(700)
   if (prevType >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
   try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
+  await sleep(200)
+  try { await syncInvWindow() } catch (_) {}
+  if (handType() === wantId) return true
+  let s2 = findSlot()
+  const cu2 = curItem()
+  if (s2 === 36) return handType() === wantId
+  const prev36 = bot.inventory.slots[36] ? bot.inventory.slots[36].type : -1
+  if (!(cu2 && cu2.type === wantId)) { if (s2 < 0) return false; try { await bot.clickWindow(s2, 0, 0) } catch (_) {} await sleep(700) }
+  try { await bot.clickWindow(36, 0, 0) } catch (_) {}
+  await sleep(700)
+  if (prev36 >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
+  try { bot.setQuickBarSlot(0) } catch (_) {}
   await sleep(200)
   try { await syncInvWindow() } catch (_) {}
   return handType() === wantId
