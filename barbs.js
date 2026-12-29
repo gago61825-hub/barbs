@@ -84,16 +84,19 @@ function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, c
 async function syncInvWindow() {
   return new Promise(res => {
     let done = false
-    const finish = (v) => { if (!done) { done = true; try { bot.removeListener('setWindowItems:0', h) } catch (_) {} res(v) } }
-    const h = () => finish(true)
-    try { bot.once('setWindowItems:0', h) } catch (_) {}
-    try { bot._client.write('window_click', { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: hsOfItemObj(bot.inventory.selectedItem) }) } catch (_) { finish(false); return }
-    setTimeout(() => finish(false), 2500)
+    const t0 = Date.now()
+    let lastAt = t0
+    const finish = (v) => { if (!done) { done = true; try { bot.removeListener('setWindowItems:0', onItems) } catch (_) {} clearInterval(iv); res(v) } }
+    const onItems = () => { lastAt = Date.now() }
+    try { bot.on('setWindowItems:0', onItems) } catch (_) {}
+    const iv = setInterval(() => { if (Date.now() - t0 > 80 && Date.now() - lastAt > 140) finish(true) }, 25)
+    setTimeout(() => finish(false), 3000)
+    try { bot._client.write('window_click', { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: hsOfItemObj(bot.inventory.selectedItem) }) } catch (_) { finish(false) }
   })
 }
-async function rawClick(slot, button, cursorClaim) {
+async function rawClick(slot, button, cursorClaim, mode) {
   const before = globalThis.__lastStateId || 0
-  bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: 0, changedSlots: [], cursorItem: cursorClaim })
+  bot._client.write('window_click', { windowId: 0, stateId: before, slot, mouseButton: button, mode: mode || 0, changedSlots: [], cursorItem: cursorClaim })
   const t0 = Date.now()
   while (Date.now() - t0 < 700) { if ((globalThis.__lastStateId || 0) !== before) return true; await sleep(12) }
   return (globalThis.__lastStateId || 0) !== before
@@ -101,19 +104,8 @@ async function rawClick(slot, button, cursorClaim) {
 function firstEmptyInvSlot() { for (let s = 9; s <= 44; s++) if (!bot.inventory.slots[s]) return s; return -1 }
 async function normalizeInvWindow() {
   await syncInvWindow()
-  let guard = 0
-  while (bot.inventory.selectedItem && guard++ < 5) {
-    const s = firstEmptyInvSlot(); if (s < 0) break
-    await rawClick(s, 0, null)
-  }
-  for (const gs of [1, 2, 3, 4]) {
-    const it = bot.inventory.slots[gs]
-    if (it) {
-      await rawClick(gs, 0, hsOfItemObj(it))
-      const s2 = firstEmptyInvSlot()
-      if (s2 >= 0) await rawClick(s2, 0, null)
-    }
-  }
+  for (const gs of [1, 2, 3, 4]) { if (bot.inventory.slots[gs]) await rawClick(gs, 0, null, 1) }
+  if (bot.inventory.selectedItem) { const s = firstEmptyInvSlot(); if (s >= 0) await rawClick(s, 0, null, 0) }
   await syncInvWindow()
 }
 function invSlotOfItemId(id) {
@@ -146,17 +138,19 @@ async function rawCraft2x2(recipe, crafts) {
       for (let k = 0; k < c.n; k++) {
         const s = invSlotOfItemId(c.id)
         if (s < 0) { okAll = false; break }
-        await rawClick(s, 1, hsClaim(c.id, 1))
-        await rawClick(c.slot, 0, null)
+        await rawClick(s, 1, hsClaim(c.id, 1), 0)
+        await rawClick(c.slot, 0, null, 0)
       }
       if (!okAll) break
     }
     if (!okAll) { await normalizeInvWindow(); break }
-    await sleep(120)
-    await rawClick(0, 0, hsClaim(resultId, resultCount))
-    await sleep(120)
-    let dep = firstEmptyInvSlot()
-    if (dep >= 0) await rawClick(dep, 0, null)
+    let offered = false
+    const tw = Date.now()
+    while (Date.now() - tw < 2200) { const r0 = bot.inventory.slots[0]; if (r0 && r0.type === resultId) { offered = true; break } await sleep(40) }
+    if (!offered) { log('rawcraft: server offers no result for item', resultId); await normalizeInvWindow(); break }
+    await rawClick(0, 0, null, 1)
+    const tg = Date.now()
+    while (Date.now() - tg < 2000) { if (!bot.inventory.slots[1] && !bot.inventory.slots[2] && !bot.inventory.slots[3] && !bot.inventory.slots[4]) break; await sleep(40) }
     await syncInvWindow()
     const gained = invCountById(resultId) - before
     if (gained > 0) made += gained
@@ -1038,6 +1032,25 @@ async function handle(cmd) {
       log('rcraft', wantN, JSON.stringify(res))
     }
     else if (cmd.act === 'rtp') { try { bot.chat('/rtp') } catch (e) { log('rtp err', e.message) } log('rtp sent') }
+    else if (cmd.act === 'placeat') {
+      const Vec3 = require('vec3').Vec3
+      const it = bot.inventory.items().find(i => i.name === (cmd.item || 'crafting_table'))
+      let res = { ok: false, err: 'no item' }
+      if (it) {
+        try {
+          await bot.equip(it, 'hand')
+          const ref = bot.blockAt(new Vec3(cmd.x, cmd.y, cmd.z))
+          if (!ref || ref.name === 'air' || ref.name === 'cave_air') res = { ok: false, err: 'no ref block' }
+          else {
+            const fv = new Vec3(cmd.dx || 0, cmd.dy === undefined ? 1 : cmd.dy, cmd.dz || 0)
+            const rp = await rawPlace(ref.position, fv)
+            res = { ok: rp.verified, acked: rp.acked, ms: rp.ms, err: rp.err || '' }
+          }
+        } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
+      }
+      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'placeat', item: cmd.item, ...res }) } catch (_) {}
+      log('placeat', cmd.item, JSON.stringify(res))
+    }
     else if (cmd.act === 'pillar') {
       const Vec3 = require('vec3').Vec3
       const n = Math.min(Math.max(cmd.count || 1, 1), 24)
@@ -1059,7 +1072,7 @@ async function handle(cmd) {
           await sleep(500)
           const rp = await rawPlace(below, new Vec3(0, 1, 0))
           globalThis.__pillarMs = rp.ms || 0
-          if (!rp.verified && !rp.acked) throw new Error('rawplace ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
+          if (!rp.verified) throw new Error('rawplace unverified ack=' + rp.acked + ' ver=' + rp.verified + ' ' + (rp.err || ''))
           bot.setControlState('jump', false)
           placed++
           await sleep(650)
