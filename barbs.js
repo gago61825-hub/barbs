@@ -60,6 +60,7 @@ async function silvaGoSurvival() {
   silvaLastTry = Date.now()
   navBusy = true
   try {
+    if (bot.inventory.items().some(i => i.name === 'clock')) { log('cp: /server survival_smp'); bot.chat('/server survival_smp'); return }
     const sugar = bot.inventory.items().find(i => i.name === 'sugar')
     if (!sugar) return
     await bot.equip(sugar, 'hand')
@@ -114,7 +115,7 @@ function connect() {
   connSpawned = false
   let transferred = false
   bot = mineflayer.createBot({
-    host: '216.163.186.109',
+    host: '141.98.19.60',
     username: 'barbs',
     version: '1.21.11',
     auth: 'offline',
@@ -209,7 +210,7 @@ function connect() {
         setTimeout(() => { try { if (bot) { bot.chat('/tpaccept'); log('auto-accept: /tpaccept sent') } } catch (_) {} }, 1200)
       }
     }
-    if (s.includes('successful login') || s.includes('successfully log') || s.includes('you are now logged in') || s.includes('already logged') || s.includes('do not want to login next time')) loggedIn = true
+    if (s.includes('successful login') || s.includes('successfully log') || s.includes('you are now logged in') || s.includes('already logged') || s.includes('do not want to login next time') || s.includes('เข้าสู่ระบบสำเร็จ') || s.includes('คุณเข้าสู่ระบบอยู่แล้ว') || s.includes('เข้าสู่ระบบอัตโนมัติ')) loggedIn = true
     if (!loggedIn && !registered && (s.includes('not registered') || s.includes('please register') || s.includes('/register <'))) {
       try { bot.chat('/register ' + PASSWORD + ' ' + PASSWORD); registered = true; lastAuthSend = now; log('sent /register') } catch (e) {}
     } else if (now - lastAuthSend >= 3000) {
@@ -992,7 +993,7 @@ setInterval(async () => {
     const p = bot.entity.position
     const inLobby = Math.abs(p.x) < 8 && Math.abs(p.z) < 8 && p.y > 65 && p.y < 75
     if (inLobby && loggedIn && bot.inventory.items().some(i => i.name === 'recovery_compass')) navToMode()
-    else if (loggedIn && bot.inventory.items().some(i => i.name === 'sugar') && !bot.inventory.items().some(i => i.name === 'oak_fence')) silvaGoSurvival()
+    else if (loggedIn && ((bot.inventory.items().some(i => i.name === 'sugar') && !bot.inventory.items().some(i => i.name === 'oak_fence')) || (bot.inventory.items().some(i => i.name === 'clock') && Math.abs(p.x + 507.66) < 6 && Math.abs(p.z + 393.42) < 6 && !bot.inventory.items().some(i => i.name === 'copper_spear')))) silvaGoSurvival()
     if (!loggedIn && !registered && connStart && Date.now() - connStart > 6000 && Date.now() - lastAuthSend > 8000) {
       try { bot.chat('/login ' + PASSWORD); lastAuthSend = Date.now(); log('proactive /login (no prompt seen)') } catch (_) {}
     }
