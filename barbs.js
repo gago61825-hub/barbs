@@ -2088,7 +2088,7 @@ async function handle(cmd) {
       const Vec3 = require('vec3').Vec3
       let tp
       if (cmd.x !== undefined) tp = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
-      else { const p = bot.entity.position; tp = p.offset(0, cmd.dy === undefined ? -1 : cmd.dy, 0) }
+      else { const p = bot.entity.position; tp = new Vec3(Math.floor(p.x), Math.floor(p.y) + (cmd.dy === undefined ? -1 : cmd.dy), Math.floor(p.z)) }
       const b = bot.blockAt(tp)
       const bn = b ? b.name : '?'
       let ok = false, digMs = -1
