@@ -260,50 +260,66 @@ function invSlotOfItemId(id) {
 }
 function invCountById(id) { let n = 0; for (const it of bot.inventory.items()) if (it.type === id) n += it.count; return n }
 async function equipHandVerified(wantName) {
+  globalThis.__eqDbg = []
+  const ed = (m) => { try { globalThis.__eqDbg.push(String(m).slice(0, 200)) } catch (_) {} }
   let wantId = null
   try { const md = require('minecraft-data')(bot.version); const d = md.itemsByName[wantName]; if (d) wantId = d.id } catch (_) {}
-  if (wantId === null) return false
+  ed('enter want=' + wantName + ' wantId=' + wantId + ' qb=' + (bot.quickBarSlot || 0))
+  if (wantId === null) { ed('FAIL wantId null'); return false }
   const handSlot = () => 36 + (bot.quickBarSlot || 0)
   const handType = () => { const it = bot.inventory.slots[handSlot()]; return it ? it.type : -1 }
   const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
+  const cuS = () => { const c = curItem(); return c ? c.name + 'x' + c.count : '-' }
+  const slotS = (s) => { const it = bot.inventory.slots[s]; return it ? it.type + 'x' + it.count : '-' }
   try { await syncInvWindow() } catch (_) {}
-  if (handType() === wantId) { try { bot.setQuickBarSlot(bot.quickBarSlot || 0) } catch (_) {} return true }
+  ed('afterSync handType=' + handType() + ' s=' + findSlot() + ' cursor=' + cuS())
+  if (handType() === wantId) { try { bot.setQuickBarSlot(bot.quickBarSlot || 0) } catch (_) {} ed('already hand -> true'); return true }
   let s = findSlot()
-  if (s < 0) return false
+  if (s < 0) { ed('FAIL findSlot -1'); return false }
   if (s >= 36) {
     try { bot.setQuickBarSlot(s - 36) } catch (_) {}
     await sleep(250)
     try { await syncInvWindow() } catch (_) {}
-    if (handType() === wantId) return true
-    s = findSlot(); if (s < 0) return false
+    ed('hotbar setqb ' + (s - 36) + ' handType=' + handType() + ' cursor=' + cuS())
+    if (handType() === wantId) { ed('hotbar ok true'); return true }
+    s = findSlot(); if (s < 0) { ed('FAIL refind -1'); return false }
+    ed('hotbar recheck s=' + s)
   }
   const destSlot = handSlot()
-  if (s === destSlot) return handType() === wantId
+  if (s === destSlot) { ed('s==dest return ' + (handType() === wantId)); return handType() === wantId }
   const prevIt = bot.inventory.slots[destSlot]
   const prevType = prevIt ? prevIt.type : -1
   const cu0 = curItem()
   const haveCursor = !!(cu0 && cu0.type === wantId)
-  if (!haveCursor) { try { await bot.clickWindow(s, 0, 0) } catch (_) {} await sleep(700) }
-  try { await bot.clickWindow(destSlot, 0, 0) } catch (_) {}
+  ed('swap branch s=' + s + ' dest=' + destSlot + ' prevType=' + prevType + ' haveCursor=' + haveCursor + ' cursor=' + cuS())
+  if (!haveCursor) { try { await bot.clickWindow(s, 0, 0) } catch (e) { ed('pickup throw ' + e.message) } await sleep(700) }
+  ed('afterPickup cursor=' + cuS() + ' slotS=' + slotS(s) + ' dest=' + slotS(destSlot))
+  try { await bot.clickWindow(destSlot, 0, 0) } catch (e) { ed('place throw ' + e.message) }
   await sleep(700)
-  if (prevType >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
+  ed('afterPlace dest=' + slotS(destSlot) + ' cursor=' + cuS() + ' qb=' + (bot.quickBarSlot || 0))
+  if (prevType >= 0) { const t = firstEmptyInvSlot(); ed('deposit t=' + t); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } ed('afterDeposit cursor=' + cuS()) }
   try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
   await sleep(200)
   try { await syncInvWindow() } catch (_) {}
-  if (handType() === wantId) return true
+  ed('final1 handType=' + handType() + ' wantId=' + wantId + ' cursor=' + cuS())
+  if (handType() === wantId) { ed('swap ok true'); return true }
   let s2 = findSlot()
   const cu2 = curItem()
-  if (s2 === 36) return handType() === wantId
+  ed('fallback s2=' + s2 + ' cursor=' + cuS())
+  if (s2 === 36) { ed('fallback s2==36 return ' + (handType() === wantId)); return handType() === wantId }
   const prev36 = bot.inventory.slots[36] ? bot.inventory.slots[36].type : -1
-  if (!(cu2 && cu2.type === wantId)) { if (s2 < 0) return false; try { await bot.clickWindow(s2, 0, 0) } catch (_) {} await sleep(700) }
+  if (!(cu2 && cu2.type === wantId)) { if (s2 < 0) { ed('FAIL fallback s2<0'); return false } try { await bot.clickWindow(s2, 0, 0) } catch (_) {} await sleep(700) }
   try { await bot.clickWindow(36, 0, 0) } catch (_) {}
   await sleep(700)
+  ed('fallback afterPlace36 slot36=' + slotS(36) + ' cursor=' + cuS())
   if (prev36 >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
   try { bot.setQuickBarSlot(0) } catch (_) {}
   await sleep(200)
   try { await syncInvWindow() } catch (_) {}
+  ed('fallback final handType=' + handType())
   return handType() === wantId
 }
+
 async function rawCraft2x2(recipe, crafts) {
   let cells = []
   if (recipe.inShape && recipe.inShape.length) {
@@ -2243,7 +2259,7 @@ async function handle(cmd) {
       try {
         handSnap('handStart')
         if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') {
-          if (rep.mode === 'best') rep.eqOk = await equipBestFor(b)
+          if (rep.mode === 'best') { rep.eqOk = await equipBestFor(b); rep.eqDbg1 = (globalThis.__eqDbg || []).slice() }
           else if (rep.mode === 'stock') {
             const it = bot.inventory.items().find(i => i.name === cmd.equipItem)
             rep.found = it ? it.slot : -1
@@ -2262,6 +2278,7 @@ async function handle(cmd) {
         }
       } catch (e) { rep.err = String(e.message || e).slice(0, 160) }
       rep.ok = ok; rep.ms = digMs
+      rep.eqDbg2 = (globalThis.__eqDbg || []).slice()
       handSnap('handPost')
       brainWrite('brainxray.json', rep)
       log('digtest', rep.block, ok, digMs)
