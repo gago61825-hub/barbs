@@ -2298,6 +2298,29 @@ async function handle(cmd) {
       brainWrite('brainxray.json', rep)
       log('digtest', rep.block, ok, digMs)
     }
+    else if (cmd.act === 'probe') {
+      const Vec3 = require('vec3').Vec3
+      const rep = { ts: Date.now(), act: 'probe', steps: [] }
+      const snap = (tag) => {
+        const s36 = bot.inventory.slots[36]; const cu = curItem()
+        let ground = []
+        try { ground = Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position).map(e => e.name + '@' + e.position.x.toFixed(1) + ',' + e.position.y.toFixed(1) + ',' + e.position.z.toFixed(1)) } catch (_) {}
+        const s39 = bot.inventory.slots[39]
+        rep.steps.push(tag + ' qb=' + bot.quickBarSlot + ' slot36=' + (s36 ? s36.name + 'x' + s36.count : '-') + ' slot39=' + (s39 ? s39.name + 'x' + s39.count : '-') + ' held=' + (bot.heldItem ? bot.heldItem.name + 'x' + bot.heldItem.count : '-') + ' cursor=' + (cu ? cu.name + 'x' + cu.count : '-') + ' ground=[' + ground.join(';') + ']')
+      }
+      const tgt = new Vec3(1971, 40, -4570); const ref = new Vec3(1971, 39, -4570)
+      snap('start')
+      await syncInvWindow(); snap('afterSync')
+      try { bot.setQuickBarSlot(0) } catch (_) {}
+      await sleep(300); snap('afterSetqb0')
+      const rp = await rawPlace(ref, new Vec3(0, 1, 0), 'moss_block'); snap('afterPlace verified=' + rp.verified + ' acked=' + rp.acked)
+      const b = bot.blockAt(tgt)
+      rep.blockName = b ? b.name : '?'
+      if (b && b.name === 'moss_block') { const okd = await digRaw(b); snap('afterDig ok=' + okd) }
+      await sleep(900); snap('final')
+      brainWrite('brainxray.json', rep)
+      log('probe done')
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
