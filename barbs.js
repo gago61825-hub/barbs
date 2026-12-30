@@ -2203,6 +2203,36 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'placestack', ok: placed > 0, placed, err, item: want })
       log('placestack', want, placed, err)
     }
+    else if (cmd.act === 'jumptest') {
+      const Vec3 = require('vec3').Vec3
+      const rep = { ts: Date.now(), act: 'jumptest', samples: [] }
+      const p0 = bot.entity.position.clone()
+      rep.y0 = +p0.y.toFixed(3)
+      rep.held = bot.heldItem ? bot.heldItem.name : '-'
+      try { bot.setControlState('jump', true) } catch (_) {}
+      const t0 = Date.now()
+      while (Date.now() - t0 < 900) { rep.samples.push(+bot.entity.position.y.toFixed(2)); await sleep(50) }
+      try { bot.setControlState('jump', false) } catch (_) {}
+      await sleep(500)
+      rep.yLand = +bot.entity.position.y.toFixed(3)
+      const fy = Math.floor(bot.entity.position.y)
+      const ref = new Vec3(Math.floor(p0.x), fy - 1, Math.floor(p0.z))
+      const tgt = new Vec3(Math.floor(p0.x), fy, Math.floor(p0.z))
+      rep.tgt = [tgt.x, tgt.y, tgt.z]
+      try { bot.setControlState('jump', true) } catch (_) {}
+      const jt = Date.now()
+      while (Date.now() - jt < 800) { if (bot.entity.position.y >= fy + 1.05) break; await sleep(12) }
+      rep.yAtPlace = +bot.entity.position.y.toFixed(3)
+      const rp = await rawPlace(ref, new Vec3(0, 1, 0), bot.heldItem ? bot.heldItem.name : 'oak_fence')
+      try { bot.setControlState('jump', false) } catch (_) {}
+      rep.placeOk = rp.verified; rep.placeErr = rp.err || ''; rep.acked = rp.acked; rep.placeMs = rp.ms
+      await sleep(400)
+      const chk = bot.blockAt(tgt)
+      rep.after = chk ? chk.name : 'null'
+      rep.yEnd = +bot.entity.position.y.toFixed(3)
+      brainWrite('brainxray.json', rep)
+      log('jumptest done')
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
