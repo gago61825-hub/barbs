@@ -1987,44 +1987,72 @@ async function handle(cmd) {
       log('craftchain', wantItem, 'want', wantCount, 'have', invCount(wantItem), 'ok', cok)
     }
     else if (cmd.act === 'smelt') {
-      const inputName = cmd.input, wantS = Math.min(cmd.count || 1, 256)
+      const inputName = cmd.input, wantS = Math.min(cmd.count || 1, 64)
       const outName = cmd.output || null
-      const invCount = (nm) => { let c = 0; try { for (const i of bot.inventory.items()) if (!nm || i.name === nm) c += i.count } catch (_) {} return c }
-      const out0 = outName ? invCount(outName) : 0
+      const invCountS = (nm) => { let c = 0; try { for (const i of bot.inventory.items()) if (!nm || i.name === nm) c += i.count } catch (_) {} return c }
+      const out0 = outName ? invCountS(outName) : 0
       const sblock = bot.findBlock({ matching: (b) => b && (b.name === 'furnace' || b.name === 'blast_furnace' || b.name === 'smoker'), maxDistance: 24 })
       if (!sblock) {
-        log('smelt: no furnace found')
         brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: false, err: 'no furnace' })
+        log('smelt: no furnace found')
       } else {
-        await gotoOnce(sblock.position.x + 0.5, sblock.position.y, sblock.position.z + 0.5, 2, 12000)
-        const w = await Promise.race([bot.openBlock(sblock), sleep(15000)])
-        const contSlot = (it) => { try { return w.inventoryStart + (it.slot - 9) } catch (_) { return -1 } }
-        const fuels = ['coal', 'charcoal', 'lava_bucket', 'coal_block', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks', 'oak_log', 'spruce_log', 'stick']
-        let selapsed = 0
-        try {
-          while (selapsed < 180000) {
-            if (!bot.currentWindow) break
-            if (w.slots[2]) { try { await Promise.race([bot.putAway(2), sleep(8000)]) } catch (_) {} }
-            if (outName && invCount(outName) - out0 >= wantS) break
-            if (!w.slots[0]) {
-              const inp = bot.inventory.items().find(i => i.name === inputName)
-              if (!inp) break
-              try { await Promise.race([bot.moveSlotItem(contSlot(inp), 0), sleep(10000)]) } catch (e) { log('smelt putInput err', e.message) }
+        let w = null
+        try { w = await Promise.race([bot.openBlock(sblock), sleep(12000)]) } catch (e) { log('smelt open err', e.message) }
+        if (!w) {
+          brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: false, err: 'openBlock fail' })
+          log('smelt: openBlock fail')
+        } else {
+          const cuW = () => { try { return w.selectedItem || null } catch (_) { return null } }
+          const invWinSlot = (s) => s - 6
+          const findInvSlot = (nm) => { for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.name === nm) return s } return -1 }
+          const fuels = ['coal', 'charcoal', 'lava_bucket', 'coal_block', 'jungle_planks', 'oak_planks', 'spruce_planks', 'birch_planks', 'acacia_planks', 'dark_oak_planks', 'jungle_log', 'oak_log', 'spruce_log', 'stick']
+          const fClick = async (winSlot, pred, tag) => {
+            for (let t = 0; t < 3; t++) {
+              try { if (pred()) return true } catch (_) {}
+              try { await bot.clickWindow(winSlot, 0, 0) } catch (e) { log('smelt click err', tag, e.message) }
+              await sleep(550)
+              try { if (pred()) return true } catch (_) {}
             }
-            if (!w.slots[1]) {
-              const fu = bot.inventory.items().find(i => fuels.includes(i.name))
-              if (!fu) { log('smelt: no fuel in inventory'); break }
-              try { await Promise.race([bot.moveSlotItem(contSlot(fu), 1), sleep(10000)]) } catch (e) { log('smelt putFuel err', e.message) }
-            }
-            await sleep(1200); selapsed += 1200
-            if (outName && invCount(outName) - out0 >= wantS) break
-            if (!w.slots[0] && !w.slots[2] && invCount(inputName) === 0) break
+            log('smelt fClick FAIL', tag, 'slot', winSlot)
+            return false
           }
-        } catch (e) { log('smelt loop err', e.message) }
-        try { bot.closeWindow(w) } catch (_) {}
-        const sgained = outName ? invCount(outName) - out0 : -1
-        brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: outName ? sgained >= wantS : true, input: inputName, gained: sgained, furnace: sblock.name })
-        log('smelt done gained', sgained, 'furnace', sblock.name)
+          const moveStackToWin = async (nm, winSlot, tag) => {
+            const s = findInvSlot(nm)
+            if (s < 0) { log('smelt moveStack no inv slot', nm); return false }
+            await fClick(invWinSlot(s), () => { const c = cuW(); return !!(c && c.name === nm) }, tag + ' pickup')
+            await fClick(winSlot, () => { const it = w.slots[winSlot]; return !!(it && it.count > 0) }, tag + ' place')
+            const c2 = cuW()
+            if (c2) { const s2 = findInvSlot(c2.name); if (s2 >= 0) await fClick(invWinSlot(s2), () => !cuW(), tag + ' return') }
+            return true
+          }
+          let gained = 0, stuckR = 0
+          const t0sm = Date.now()
+          while (Date.now() - t0sm < 240000) {
+            if (outName) { gained = invCountS(outName) - out0; if (gained >= wantS) break }
+            if (bot.currentWindow !== w) { log('smelt window lost'); break }
+            if (w.slots[2]) {
+              try { await bot.clickWindow(2, 0, 1) } catch (_) {}
+              await sleep(700)
+              if (w.slots[2]) { stuckR++; if (stuckR > 15) { log('smelt result stuck (inv full?)'); break } } else stuckR = 0
+              continue
+            }
+            stuckR = 0
+            if (!w.slots[0] && invCountS(inputName) > 0) await moveStackToWin(inputName, 0, 'input')
+            else if (!w.slots[1]) {
+              let movedFuel = false
+              for (const fn of fuels) { if (invCountS(fn) > 0) { movedFuel = await moveStackToWin(fn, 1, 'fuel'); if (movedFuel) break } }
+              if (!movedFuel) { log('smelt: no fuel'); break }
+            }
+            await sleep(1000)
+          }
+          if (w.slots[2]) { try { await bot.clickWindow(2, 0, 1) } catch (_) {} await sleep(700) }
+          try { bot.closeWindow(w) } catch (_) {}
+          await sleep(600)
+          try { await syncInvWindow() } catch (_) {}
+          gained = outName ? invCountS(outName) - out0 : 0
+          brainWrite('brainxray.json', { ts: Date.now(), act: 'smelt', ok: gained >= wantS, gained, input: inputName, output: outName, furnace: sblock.name })
+          log('smelt done gained', gained, 'furnace', sblock.name)
+        }
       }
     }
     else if (cmd.act === 'smith') {
