@@ -2181,16 +2181,20 @@ async function handle(cmd) {
           for (let i = 0; i < n; i++) {
             const tgt = new Vec3(bx0 + sx * i, by0 + sy * i, bz0 + sz * i)
             const ref = new Vec3(tgt.x - sx, tgt.y - sy, tgt.z - sz)
-            if (cmd.jumpfeet) { try { bot.setControlState('jump', true) } catch (_) {} await sleep(130) }
+            if (cmd.jumpfeet) {
+              try { bot.setControlState('jump', true) } catch (_) {}
+              const jy = tgt.y + 1.02, jt = Date.now()
+              while (Date.now() - jt < 700) { if (bot.entity.position && bot.entity.position.y >= jy) break; await sleep(16) }
+            }
             const rp = await rawPlace(ref, new Vec3(sx, sy, sz), want)
-            if (cmd.jumpfeet) { try { bot.setControlState('jump', false) } catch (_) {} await sleep(160) }
+            if (cmd.jumpfeet) { try { bot.setControlState('jump', false) } catch (_) {} await sleep(220) }
             if (!rp.verified) {
               await sleep(500)
               const chk = bot.blockAt(tgt)
               if (!chk || chk.name !== want) { err = 'place fail i=' + i + ' ' + (rp.err || ''); break }
             }
             placed++
-            await sleep(110)
+            await sleep(100)
             if (i % 8 === 7) { try { if (!bot.heldItem || bot.heldItem.name !== want) await equipHandVerified(want) } catch (_) {} }
           }
         }
