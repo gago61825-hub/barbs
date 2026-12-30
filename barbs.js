@@ -2148,6 +2148,14 @@ async function handle(cmd) {
       brainWrite('brainxray.json', rep)
       log('stockdig', bn, ok, digMs)
     }
+    else if (cmd.act === 'idcheck') {
+      const md = require('minecraft-data')(bot.version)
+      const nm = (n) => { const d = md.itemsByName[n]; return d ? d.id : -1 }
+      const slotName = (s) => { const it = bot.inventory.slots[s]; return it ? it.name + ' id=' + it.type : '-' }
+      const cu = curItem()
+      brainWrite('brainxray.json', { ts: Date.now(), act: 'idcheck', ver: bot.version, ids: { iron_pickaxe: nm('iron_pickaxe'), stone_pickaxe: nm('stone_pickaxe'), iron_axe: nm('iron_axe'), iron_hoe: nm('iron_hoe'), wooden_pickaxe: nm('wooden_pickaxe'), iron_shovel: nm('iron_shovel'), iron_sword: nm('iron_sword') }, slot24: slotName(24), slot43: slotName(43), slot44: slotName(44), slot38: slotName(38), slot26: slotName(26), cursor: cu ? cu.name + ' id=' + cu.type + 'x' + cu.count : '-', qb: bot.quickBarSlot })
+      log('idcheck done')
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
