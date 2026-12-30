@@ -283,11 +283,14 @@ async function equipHandVerified(wantName) {
     ed(tag + ' FAIL cursor=' + cuS() + ' slot=' + slotS(slot))
     return false
   }
-  const depositCursor = async () => {
+  const depositCursor = async (prefer) => {
     for (let k = 0; k < 6; k++) {
       const c = curItem(); if (!c) break
       const c0 = c.count
-      let t = mergeSlotFor(c.type); if (t < 0) t = firstEmptyInvSlot(); if (t < 0) break
+      let t = mergeSlotFor(c.type)
+      if (t < 0 && prefer !== undefined && prefer >= 0 && !bot.inventory.slots[prefer]) t = prefer
+      if (t < 0) t = firstEmptyInvSlot()
+      if (t < 0) { try { await syncInvWindow() } catch (_) {}; t = mergeSlotFor(c.type); if (t < 0 && prefer !== undefined && prefer >= 0 && !bot.inventory.slots[prefer]) t = prefer; if (t < 0) t = firstEmptyInvSlot(); if (t < 0) break }
       await nClick(t, () => { const cc = curItem(); return !cc || cc.count < c0 }, 'deposit')
     }
     ed('deposit done cursor=' + cuS())
@@ -295,8 +298,21 @@ async function equipHandVerified(wantName) {
   try { await syncInvWindow() } catch (_) {}
   ed('afterSync handType=' + handType() + ' s=' + findSlot() + ' cursor=' + cuS())
   if (handType() === wantId) { try { bot.setQuickBarSlot(bot.quickBarSlot || 0) } catch (_) {} ed('already hand -> true'); return true }
+  const cuW = curItem()
+  if (cuW && cuW.type === wantId) {
+    const dest0 = handSlot()
+    ed('cursorWant branch dest=' + dest0 + ' destNow=' + slotS(dest0))
+    await nClick(dest0, () => { const it = bot.inventory.slots[dest0]; return !!(it && it.type === wantId) }, 'cursorPlace')
+    ed('afterCursorPlace dest=' + slotS(dest0) + ' cursor=' + cuS())
+    await depositCursor(-1)
+    try { bot.setQuickBarSlot(dest0 - 36) } catch (_) {}
+    await sleep(150)
+    try { await syncInvWindow() } catch (_) {}
+    ed('cursorWant final handType=' + handType() + ' cursor=' + cuS())
+    return handType() === wantId
+  }
   let s = findSlot()
-  if (s < 0) { ed('FAIL findSlot -1'); return false }
+  if (s < 0) { ed('FAIL findSlot -1 cursor=' + cuS()); return false }
   if (s >= 36) {
     try { bot.setQuickBarSlot(s - 36) } catch (_) {}
     await sleep(250)
@@ -315,7 +331,7 @@ async function equipHandVerified(wantName) {
   ed('afterPickup cursor=' + cuS() + ' slotS=' + slotS(s) + ' dest=' + slotS(destSlot))
   await nClick(destSlot, () => { const it = bot.inventory.slots[destSlot]; return !!(it && it.type === wantId) }, 'place')
   ed('afterPlace dest=' + slotS(destSlot) + ' cursor=' + cuS())
-  await depositCursor()
+  await depositCursor(s)
   try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
   await sleep(150)
   try { await syncInvWindow() } catch (_) {}
@@ -327,7 +343,7 @@ async function equipHandVerified(wantName) {
   if (s2 >= 0) { const cc2 = curItem(); if (!(cc2 && cc2.type === wantId)) await nClick(s2, () => { const c = curItem(); return !!(c && c.type === wantId) }, 'fbPickup') }
   await nClick(36, () => { const it = bot.inventory.slots[36]; return !!(it && it.type === wantId) }, 'fbPlace')
   ed('fallback afterPlace36 slot36=' + slotS(36) + ' cursor=' + cuS())
-  await depositCursor()
+  await depositCursor(s2)
   try { bot.setQuickBarSlot(0) } catch (_) {}
   await sleep(150)
   try { await syncInvWindow() } catch (_) {}
@@ -704,7 +720,8 @@ async function gotoOnce(x, y, z, range, timeoutMs) {
 }
 async function equipBestFor(block) {
   try {
-    const scan = () => { const all = []; for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it) all.push(it) } return all }
+    globalThis.__eqDbg = []
+    const scan = () => { const all = []; for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it) all.push(it) } try { const cu = curItem(); if (cu) all.push(cu) } catch (_) {} return all }
     const pick = (all) => {
       if (/_log$|_wood$|leaves/.test(block.name)) return all.find(i => i.name.endsWith('_axe'))
       if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) return all.find(i => i.name.endsWith('_pickaxe'))
@@ -713,7 +730,8 @@ async function equipBestFor(block) {
     }
     let want = pick(scan())
     if (!want) { try { await syncInvWindow() } catch (_) {} want = pick(scan()) }
-    if (want) return await equipHandVerified(want.name)
+    if (want) { const ok = await equipHandVerified(want.name); try { globalThis.__eqDbg.unshift('equipBestFor block=' + block.name + ' want=' + want.name) } catch (_) {} return ok }
+    try { globalThis.__eqDbg.push('equipBestFor block=' + block.name + ' want=-') } catch (_) {}
     return false
   } catch (e) { return false }
 }
@@ -834,7 +852,7 @@ async function digRaw(block) {
     sanitizeItem(bot.heldItem)
     const client = bot._client
     const hsIt = bot.inventory.slots[36 + (bot.quickBarSlot || 0)]
-    const hasPick = !!(hsIt && hsIt.name.includes('pickaxe')) || !!(bot.heldItem && bot.heldItem.name && bot.heldItem.name.includes('pickaxe'))
+    const hasPick = !!(hsIt && hsIt.name.includes('pickaxe')) || !!(bot.heldItem && bot.heldItem.name && bot.heldItem.name.includes('pickaxe')) || !!(curItem() && curItem().name && curItem().name.includes('pickaxe'))
     if (digLegacy) {
       const lwaits = /stone|deepslate|obsidian|concrete|_ore/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
       for (const waitMs of lwaits) {
