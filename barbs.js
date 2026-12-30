@@ -2169,30 +2169,63 @@ async function handle(cmd) {
     else if (cmd.act === 'placestack') {
       const Vec3 = require('vec3').Vec3
       const want = cmd.item || 'oak_fence'
-      const base = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
-      const step = new Vec3(cmd.sx || 0, cmd.sy === undefined ? 1 : cmd.sy, cmd.sz || 0)
+      const bx0 = Math.floor(cmd.x), by0 = Math.floor(cmd.y), bz0 = Math.floor(cmd.z)
+      const sx = cmd.sx || 0, sy = cmd.sy === undefined ? 1 : cmd.sy, sz = cmd.sz || 0
       const n = Math.min(cmd.count || 64, 64)
       let placed = 0, err = ''
-      try { await syncInvWindow() } catch (_) {}
-      const ok0 = await equipHandVerified(want)
-      if (!ok0) err = 'equip fail'
-      else {
-        for (let i = 0; i < n; i++) {
-          const tgt = base.plus(step.clone().multiplyScalar(i))
-          const ref = tgt.clone().minus(step)
-          const rp = await rawPlace(ref, step, want)
-          if (!rp.verified) {
-            await sleep(500)
-            const chk = bot.blockAt(tgt)
-            if (!chk || chk.name !== want) { err = 'place fail i=' + i + ' ' + (rp.err || ''); break }
+      try {
+        try { await syncInvWindow() } catch (_) {}
+        const ok0 = await equipHandVerified(want)
+        if (!ok0) err = 'equip fail'
+        else {
+          for (let i = 0; i < n; i++) {
+            const tgt = new Vec3(bx0 + sx * i, by0 + sy * i, bz0 + sz * i)
+            const ref = new Vec3(tgt.x - sx, tgt.y - sy, tgt.z - sz)
+            const rp = await rawPlace(ref, new Vec3(sx, sy, sz), want)
+            if (!rp.verified) {
+              await sleep(500)
+              const chk = bot.blockAt(tgt)
+              if (!chk || chk.name !== want) { err = 'place fail i=' + i + ' ' + (rp.err || ''); break }
+            }
+            placed++
+            await sleep(110)
+            if (i % 8 === 7) { try { if (!bot.heldItem || bot.heldItem.name !== want) await equipHandVerified(want) } catch (_) {} }
           }
-          placed++
-          await sleep(110)
-          if (i % 8 === 7) { try { if (!bot.heldItem || bot.heldItem.name !== want) await equipHandVerified(want) } catch (_) {} }
         }
-      }
+      } catch (e) { err = 'throw ' + String(e.message || e).slice(0, 160) }
       brainWrite('brainxray.json', { ts: Date.now(), act: 'placestack', ok: placed > 0, placed, err, item: want })
       log('placestack', want, placed, err)
+    }
+    else if (cmd.act === 'cleaninv') {
+      const rep = { ts: Date.now(), act: 'cleaninv' }
+      const cuS = () => { const c = curItem(); return c ? c.name + 'x' + c.count : '-' }
+      rep.cursorBefore = cuS()
+      try {
+        await syncInvWindow()
+        const deposit = async () => {
+          for (let k = 0; k < 8; k++) {
+            const c = curItem(); if (!c) break
+            const c0 = c.count
+            let t = -1
+            for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === c.type && it.count < 64) { t = s; break } }
+            if (t < 0) t = firstEmptyInvSlot()
+            if (t < 0) break
+            await clickVerify(t, 0, 0, () => { const cc = curItem(); return !cc || cc.count < c0 }, 3)
+          }
+        }
+        await deposit()
+        for (let g = 1; g <= 4; g++) {
+          if (bot.inventory.slots[g]) {
+            await clickVerify(g, 0, 0, () => !!curItem(), 2)
+            await deposit()
+          }
+        }
+        await syncInvWindow()
+      } catch (e) { rep.err = String(e.message || e).slice(0, 160) }
+      rep.cursorAfter = cuS()
+      rep.gridAfter = [1, 2, 3, 4].map(g => { const it = bot.inventory.slots[g]; return it ? it.name + 'x' + it.count : '-' }).join(' ')
+      brainWrite('brainxray.json', rep)
+      log('cleaninv done', rep.cursorBefore, '->', rep.cursorAfter)
     }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
