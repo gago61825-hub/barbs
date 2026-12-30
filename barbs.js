@@ -89,7 +89,6 @@ function bindSidListeners() { if (!bot || !bot._client || bot.__sidBound2) retur
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
 function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, components: [], removeComponents: [] } : null }
 async function syncInvWindow() {
-  try { if (curItem()) return false } catch (_) {}
   return new Promise(res => {
     let done = false
     const t0 = Date.now()
@@ -273,15 +272,25 @@ async function equipHandVerified(wantName) {
   const cuS = () => { const c = curItem(); return c ? c.name + 'x' + c.count : '-' }
   const slotS = (s) => { const it = bot.inventory.slots[s]; return it ? it.type + 'x' + it.count : '-' }
   const mergeSlotFor = (type) => { for (let s2 = 9; s2 <= 44; s2++) { const it = bot.inventory.slots[s2]; if (it && it.type === type && it.count < 64) return s2 } return -1 }
+  const nClick = async (slot, pred, tag) => {
+    for (let t = 0; t < 3; t++) {
+      try { if (pred()) { ed(tag + ' pre-ok t=' + t); return true } } catch (_) {}
+      try { await bot.clickWindow(slot, 0, 0) } catch (e) { ed(tag + ' throw ' + e.message) }
+      await sleep(550)
+      try { await syncInvWindow() } catch (_) {}
+      try { if (pred()) { ed(tag + ' ok t=' + t + ' cursor=' + cuS()); return true } } catch (_) {}
+    }
+    ed(tag + ' FAIL cursor=' + cuS() + ' slot=' + slotS(slot))
+    return false
+  }
   const depositCursor = async () => {
     for (let k = 0; k < 6; k++) {
       const c = curItem(); if (!c) break
       const c0 = c.count
       let t = mergeSlotFor(c.type); if (t < 0) t = firstEmptyInvSlot(); if (t < 0) break
-      const okd = await clickVerify(t, 0, 0, () => { const cc = curItem(); return !cc || cc.count < c0 }, 3)
-      ed('deposit t=' + t + ' ok=' + okd + ' cursor=' + cuS())
-      if (!okd) break
+      await nClick(t, () => { const cc = curItem(); return !cc || cc.count < c0 }, 'deposit')
     }
+    ed('deposit done cursor=' + cuS())
   }
   try { await syncInvWindow() } catch (_) {}
   ed('afterSync handType=' + handType() + ' s=' + findSlot() + ' cursor=' + cuS())
@@ -302,9 +311,9 @@ async function equipHandVerified(wantName) {
   const cu0 = curItem()
   const haveCursor = !!(cu0 && cu0.type === wantId)
   ed('swap branch s=' + s + ' dest=' + destSlot + ' haveCursor=' + haveCursor + ' cursor=' + cuS())
-  if (!haveCursor) { await clickVerify(s, 0, 0, () => { const c = curItem(); return !!(c && c.type === wantId) }, 3) }
+  if (!haveCursor) await nClick(s, () => { const c = curItem(); return !!(c && c.type === wantId) }, 'pickup')
   ed('afterPickup cursor=' + cuS() + ' slotS=' + slotS(s) + ' dest=' + slotS(destSlot))
-  await clickVerify(destSlot, 0, 0, () => { const it = bot.inventory.slots[destSlot]; return !!(it && it.type === wantId) }, 3)
+  await nClick(destSlot, () => { const it = bot.inventory.slots[destSlot]; return !!(it && it.type === wantId) }, 'place')
   ed('afterPlace dest=' + slotS(destSlot) + ' cursor=' + cuS())
   await depositCursor()
   try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
@@ -315,8 +324,8 @@ async function equipHandVerified(wantName) {
   let s2 = findSlot()
   ed('fallback s2=' + s2 + ' cursor=' + cuS())
   if (s2 === 36) { ed('fallback s2==36 return ' + (handType() === wantId)); return handType() === wantId }
-  if (s2 >= 0) { const cc2 = curItem(); if (!(cc2 && cc2.type === wantId)) await clickVerify(s2, 0, 0, () => { const c = curItem(); return !!(c && c.type === wantId) }, 3) }
-  await clickVerify(36, 0, 0, () => { const it = bot.inventory.slots[36]; return !!(it && it.type === wantId) }, 3)
+  if (s2 >= 0) { const cc2 = curItem(); if (!(cc2 && cc2.type === wantId)) await nClick(s2, () => { const c = curItem(); return !!(c && c.type === wantId) }, 'fbPickup') }
+  await nClick(36, () => { const it = bot.inventory.slots[36]; return !!(it && it.type === wantId) }, 'fbPlace')
   ed('fallback afterPlace36 slot36=' + slotS(36) + ' cursor=' + cuS())
   await depositCursor()
   try { bot.setQuickBarSlot(0) } catch (_) {}
@@ -1330,7 +1339,7 @@ async function handle(cmd) {
           }
         } catch (e) { res = { ok: false, err: String(e.message || e).slice(0, 140) } }
       }
-      try { brainWrite('brainxray.json', { ts: Date.now(), act: 'placeat', item: cmd.item, ...res }) } catch (_) {}
+      try { res.eqDbg = (globalThis.__eqDbg || []).slice(-14); brainWrite('brainxray.json', { ts: Date.now(), act: 'placeat', item: cmd.item, ...res }) } catch (_) {}
       log('placeat', cmd.item, JSON.stringify(res))
     }
     else if (cmd.act === 'pillar') {
