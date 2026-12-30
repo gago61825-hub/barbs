@@ -2117,6 +2117,37 @@ async function handle(cmd) {
       brainWrite('brainxray.json', { ts: Date.now(), act: 'puredig', ok, ms: digMs, block: bn, target: [tp.x, tp.y, tp.z] })
       log('puredig', bn, ok, digMs)
     }
+    else if (cmd.act === 'stockdig') {
+      const Vec3 = require('vec3').Vec3
+      const tp = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
+      const b = bot.blockAt(tp)
+      const bn = b ? b.name : '?'
+      const rep = { ts: Date.now(), act: 'stockdig', block: bn, target: [tp.x, tp.y, tp.z] }
+      if (cmd.equip) {
+        const it = bot.inventory.items().find(i => i.name === cmd.equip)
+        rep.found = it ? it.slot : -1
+        if (it) { try { await bot.equip(it, 'hand') } catch (e) { rep.eqErr = String(e.message || e) } }
+        await sleep(500)
+      }
+      rep.qbPre = bot.quickBarSlot
+      rep.handPre = ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-'
+      rep.heldPre = (bot.heldItem && bot.heldItem.name) || '-'
+      let ok = false, digMs = -1
+      if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') {
+        try { await bot.lookAt(tp.offset(0.5, 0.5, 0.5), true) } catch (_) {}
+        const t0 = Date.now()
+        try { await Promise.race([bot.dig(b), sleep(15000)]) } catch (e) { rep.digErr = String(e.message || e) }
+        digMs = Date.now() - t0
+        await sleep(500)
+        const cur = bot.blockAt(tp); ok = !!(cur && cur.name !== bn)
+      }
+      rep.ok = ok; rep.ms = digMs
+      rep.qbPost = bot.quickBarSlot
+      rep.handPost = ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-'
+      rep.heldPost = (bot.heldItem && bot.heldItem.name) || '-'
+      brainWrite('brainxray.json', rep)
+      log('stockdig', bn, ok, digMs)
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
