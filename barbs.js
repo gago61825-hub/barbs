@@ -89,6 +89,7 @@ function bindSidListeners() { if (!bot || !bot._client || bot.__sidBound2) retur
 function hsClaim(id, count) { return { itemId: id, itemCount: count, components: [], removeComponents: [] } }
 function hsOfItemObj(it) { return it ? { itemId: it.type, itemCount: it.count, components: [], removeComponents: [] } : null }
 async function syncInvWindow() {
+  try { if (curItem()) return false } catch (_) {}
   return new Promise(res => {
     let done = false
     const t0 = Date.now()
@@ -271,6 +272,17 @@ async function equipHandVerified(wantName) {
   const findSlot = () => { for (let s = 36; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } for (let s = 9; s <= 35; s++) { const it = bot.inventory.slots[s]; if (it && it.type === wantId) return s } return -1 }
   const cuS = () => { const c = curItem(); return c ? c.name + 'x' + c.count : '-' }
   const slotS = (s) => { const it = bot.inventory.slots[s]; return it ? it.type + 'x' + it.count : '-' }
+  const mergeSlotFor = (type) => { for (let s2 = 9; s2 <= 44; s2++) { const it = bot.inventory.slots[s2]; if (it && it.type === type && it.count < 64) return s2 } return -1 }
+  const depositCursor = async () => {
+    for (let k = 0; k < 6; k++) {
+      const c = curItem(); if (!c) break
+      const c0 = c.count
+      let t = mergeSlotFor(c.type); if (t < 0) t = firstEmptyInvSlot(); if (t < 0) break
+      const okd = await clickVerify(t, 0, 0, () => { const cc = curItem(); return !cc || cc.count < c0 }, 3)
+      ed('deposit t=' + t + ' ok=' + okd + ' cursor=' + cuS())
+      if (!okd) break
+    }
+  }
   try { await syncInvWindow() } catch (_) {}
   ed('afterSync handType=' + handType() + ' s=' + findSlot() + ' cursor=' + cuS())
   if (handType() === wantId) { try { bot.setQuickBarSlot(bot.quickBarSlot || 0) } catch (_) {} ed('already hand -> true'); return true }
@@ -287,34 +299,28 @@ async function equipHandVerified(wantName) {
   }
   const destSlot = handSlot()
   if (s === destSlot) { ed('s==dest return ' + (handType() === wantId)); return handType() === wantId }
-  const prevIt = bot.inventory.slots[destSlot]
-  const prevType = prevIt ? prevIt.type : -1
   const cu0 = curItem()
   const haveCursor = !!(cu0 && cu0.type === wantId)
-  ed('swap branch s=' + s + ' dest=' + destSlot + ' prevType=' + prevType + ' haveCursor=' + haveCursor + ' cursor=' + cuS())
-  if (!haveCursor) { try { await bot.clickWindow(s, 0, 0) } catch (e) { ed('pickup throw ' + e.message) } await sleep(700) }
+  ed('swap branch s=' + s + ' dest=' + destSlot + ' haveCursor=' + haveCursor + ' cursor=' + cuS())
+  if (!haveCursor) { await clickVerify(s, 0, 0, () => { const c = curItem(); return !!(c && c.type === wantId) }, 3) }
   ed('afterPickup cursor=' + cuS() + ' slotS=' + slotS(s) + ' dest=' + slotS(destSlot))
-  try { await bot.clickWindow(destSlot, 0, 0) } catch (e) { ed('place throw ' + e.message) }
-  await sleep(700)
-  ed('afterPlace dest=' + slotS(destSlot) + ' cursor=' + cuS() + ' qb=' + (bot.quickBarSlot || 0))
-  if (prevType >= 0) { const t = firstEmptyInvSlot(); ed('deposit t=' + t); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } ed('afterDeposit cursor=' + cuS()) }
+  await clickVerify(destSlot, 0, 0, () => { const it = bot.inventory.slots[destSlot]; return !!(it && it.type === wantId) }, 3)
+  ed('afterPlace dest=' + slotS(destSlot) + ' cursor=' + cuS())
+  await depositCursor()
   try { bot.setQuickBarSlot(destSlot - 36) } catch (_) {}
-  await sleep(200)
+  await sleep(150)
   try { await syncInvWindow() } catch (_) {}
   ed('final1 handType=' + handType() + ' wantId=' + wantId + ' cursor=' + cuS())
   if (handType() === wantId) { ed('swap ok true'); return true }
   let s2 = findSlot()
-  const cu2 = curItem()
   ed('fallback s2=' + s2 + ' cursor=' + cuS())
   if (s2 === 36) { ed('fallback s2==36 return ' + (handType() === wantId)); return handType() === wantId }
-  const prev36 = bot.inventory.slots[36] ? bot.inventory.slots[36].type : -1
-  if (!(cu2 && cu2.type === wantId)) { if (s2 < 0) { ed('FAIL fallback s2<0'); return false } try { await bot.clickWindow(s2, 0, 0) } catch (_) {} await sleep(700) }
-  try { await bot.clickWindow(36, 0, 0) } catch (_) {}
-  await sleep(700)
+  if (s2 >= 0) { const cc2 = curItem(); if (!(cc2 && cc2.type === wantId)) await clickVerify(s2, 0, 0, () => { const c = curItem(); return !!(c && c.type === wantId) }, 3) }
+  await clickVerify(36, 0, 0, () => { const it = bot.inventory.slots[36]; return !!(it && it.type === wantId) }, 3)
   ed('fallback afterPlace36 slot36=' + slotS(36) + ' cursor=' + cuS())
-  if (prev36 >= 0) { const t = firstEmptyInvSlot(); if (t >= 0) { try { await bot.clickWindow(t, 0, 0) } catch (_) {} await sleep(500) } }
+  await depositCursor()
   try { bot.setQuickBarSlot(0) } catch (_) {}
-  await sleep(200)
+  await sleep(150)
   try { await syncInvWindow() } catch (_) {}
   ed('fallback final handType=' + handType())
   return handType() === wantId
@@ -819,7 +825,7 @@ async function digRaw(block) {
     sanitizeItem(bot.heldItem)
     const client = bot._client
     const hsIt = bot.inventory.slots[36 + (bot.quickBarSlot || 0)]
-    const hasPick = !!(hsIt && hsIt.name.includes('pickaxe'))
+    const hasPick = !!(hsIt && hsIt.name.includes('pickaxe')) || !!(bot.heldItem && bot.heldItem.name && bot.heldItem.name.includes('pickaxe'))
     if (digLegacy) {
       const lwaits = /stone|deepslate|obsidian|concrete|_ore/.test(block.name) ? (hasPick ? [2400, 4200, 6500] : [7000, 9000, 12000]) : /_log$|_wood|planks|leaves/.test(block.name) ? [1100, 2200, 4000] : [700, 1500, 3000]
       for (const waitMs of lwaits) {
