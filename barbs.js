@@ -2181,7 +2181,9 @@ async function handle(cmd) {
           for (let i = 0; i < n; i++) {
             const tgt = new Vec3(bx0 + sx * i, by0 + sy * i, bz0 + sz * i)
             const ref = new Vec3(tgt.x - sx, tgt.y - sy, tgt.z - sz)
+            if (cmd.jumpfeet) { try { bot.setControlState('jump', true) } catch (_) {} await sleep(130) }
             const rp = await rawPlace(ref, new Vec3(sx, sy, sz), want)
+            if (cmd.jumpfeet) { try { bot.setControlState('jump', false) } catch (_) {} await sleep(160) }
             if (!rp.verified) {
               await sleep(500)
               const chk = bot.blockAt(tgt)
@@ -2193,39 +2195,9 @@ async function handle(cmd) {
           }
         }
       } catch (e) { err = 'throw ' + String(e.message || e).slice(0, 160) }
+      try { bot.setControlState('jump', false) } catch (_) {}
       brainWrite('brainxray.json', { ts: Date.now(), act: 'placestack', ok: placed > 0, placed, err, item: want })
       log('placestack', want, placed, err)
-    }
-    else if (cmd.act === 'cleaninv') {
-      const rep = { ts: Date.now(), act: 'cleaninv' }
-      const cuS = () => { const c = curItem(); return c ? c.name + 'x' + c.count : '-' }
-      rep.cursorBefore = cuS()
-      try {
-        await syncInvWindow()
-        const deposit = async () => {
-          for (let k = 0; k < 8; k++) {
-            const c = curItem(); if (!c) break
-            const c0 = c.count
-            let t = -1
-            for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it && it.type === c.type && it.count < 64) { t = s; break } }
-            if (t < 0) t = firstEmptyInvSlot()
-            if (t < 0) break
-            await clickVerify(t, 0, 0, () => { const cc = curItem(); return !cc || cc.count < c0 }, 3)
-          }
-        }
-        await deposit()
-        for (let g = 1; g <= 4; g++) {
-          if (bot.inventory.slots[g]) {
-            await clickVerify(g, 0, 0, () => !!curItem(), 2)
-            await deposit()
-          }
-        }
-        await syncInvWindow()
-      } catch (e) { rep.err = String(e.message || e).slice(0, 160) }
-      rep.cursorAfter = cuS()
-      rep.gridAfter = [1, 2, 3, 4].map(g => { const it = bot.inventory.slots[g]; return it ? it.name + 'x' + it.count : '-' }).join(' ')
-      brainWrite('brainxray.json', rep)
-      log('cleaninv done', rep.cursorBefore, '->', rep.cursorAfter)
     }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
