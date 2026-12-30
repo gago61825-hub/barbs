@@ -2233,6 +2233,39 @@ async function handle(cmd) {
       brainWrite('brainxray.json', rep)
       log('jumptest done')
     }
+    else if (cmd.act === 'digtest') {
+      const Vec3 = require('vec3').Vec3
+      const tp = new Vec3(Math.floor(cmd.x), Math.floor(cmd.y), Math.floor(cmd.z))
+      const b = bot.blockAt(tp)
+      const rep = { ts: Date.now(), act: 'digtest', block: b ? b.name : '?', target: [tp.x, tp.y, tp.z], mode: cmd.mode || 'best' }
+      const handSnap = (tag) => { const si = bot.inventory.slots[36 + (bot.quickBarSlot || 0)]; rep[tag] = { qb: bot.quickBarSlot, slotIt: si ? si.name : '-', heldIt: bot.heldItem ? bot.heldItem.name : '-' } }
+      let ok = false, digMs = -1
+      try {
+        handSnap('handStart')
+        if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') {
+          if (rep.mode === 'best') rep.eqOk = await equipBestFor(b)
+          else if (rep.mode === 'stock') {
+            const it = bot.inventory.items().find(i => i.name === cmd.equipItem)
+            rep.found = it ? it.slot : -1
+            if (it) { try { await bot.equip(it, 'hand') } catch (e) { rep.eqErr = String(e.message || e).slice(0, 120) } }
+            await sleep(600)
+            rep.eqOk = !!(bot.heldItem && bot.heldItem.name === cmd.equipItem)
+          }
+          handSnap('handPreDig')
+          const t0 = Date.now()
+          ok = await digRaw(b)
+          digMs = Date.now() - t0
+          await sleep(400)
+          const cur = bot.blockAt(tp); rep.cellAfter = cur ? cur.name : 'null'
+          let dn = 0; try { dn = Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) < 6).length } catch (_) {}
+          rep.dropsNear = dn
+        }
+      } catch (e) { rep.err = String(e.message || e).slice(0, 160) }
+      rep.ok = ok; rep.ms = digMs
+      handSnap('handPost')
+      brainWrite('brainxray.json', rep)
+      log('digtest', rep.block, ok, digMs)
+    }
     else if (cmd.act === 'digmode') { digLegacy = cmd.mode === 'legacy'; log('digLegacy ->', digLegacy) }
     else if (cmd.act === 'map') {
       const Vec3 = require('vec3').Vec3
