@@ -722,11 +722,13 @@ async function equipBestFor(block) {
   try {
     globalThis.__eqDbg = []
     const scan = () => { const all = []; for (let s = 9; s <= 44; s++) { const it = bot.inventory.slots[s]; if (it) all.push(it) } try { const cu = curItem(); if (cu) all.push(cu) } catch (_) {} return all }
+    const tier = (n) => n.startsWith('netherite_') ? 5 : n.startsWith('diamond_') ? 4 : n.startsWith('iron_') ? 3 : n.startsWith('stone_') ? 2 : (n.startsWith('golden_') || n.startsWith('wooden_')) ? 1 : 0
+    const pickBest = (all, suffix) => { const c = all.filter(i => i.name.endsWith(suffix)); if (!c.length) return null; c.sort((a, b2) => tier(b2.name) - tier(a.name)); return c[0] }
     const pick = (all) => {
-      if (/_log$|_wood$|leaves/.test(block.name)) return all.find(i => i.name.endsWith('_axe'))
-      if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) return all.find(i => i.name.endsWith('_pickaxe'))
-      if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) return all.find(i => i.name.endsWith('_shovel'))
-      return all.find(i => /_axe|_pickaxe|_shovel/.test(i.name))
+      if (/_log$|_wood$|leaves/.test(block.name)) return pickBest(all, '_axe')
+      if (/stone|ore|andesite|deepslate|obsidian/.test(block.name)) return pickBest(all, '_pickaxe')
+      if (/dirt|grass_block|sand|gravel|soul_sand/.test(block.name)) return pickBest(all, '_shovel')
+      const anyTool = all.filter(i => /_axe|_pickaxe|_shovel/.test(i.name)); if (!anyTool.length) return null; anyTool.sort((a, b2) => tier(b2.name) - tier(a.name)); return anyTool[0]
     }
     let want = pick(scan())
     if (!want) { try { await syncInvWindow() } catch (_) {} want = pick(scan()) }
@@ -2322,11 +2324,15 @@ async function handle(cmd) {
         if (b && b.name !== 'air' && b.name !== 'cave_air' && b.name !== 'void_air' && b.name !== 'bedrock') {
           if (rep.mode === 'best') { rep.eqOk = await equipBestFor(b); rep.eqDbg1 = (globalThis.__eqDbg || []).slice() }
           else if (rep.mode === 'stock') {
-            const it = bot.inventory.items().find(i => i.name === cmd.equipItem)
-            rep.found = it ? it.slot : -1
-            if (it) { try { await bot.equip(it, 'hand') } catch (e) { rep.eqErr = String(e.message || e).slice(0, 120) } }
-            await sleep(600)
-            rep.eqOk = !!(bot.heldItem && bot.heldItem.name === cmd.equipItem)
+            if (cmd.equipItem) {
+              let it = null
+              for (let s2 = 9; s2 <= 44 && !it; s2++) { const si2 = bot.inventory.slots[s2]; if (si2 && si2.name === cmd.equipItem) it = si2 }
+              try { if (!it) { const cu2 = curItem(); if (cu2 && cu2.name === cmd.equipItem) it = cu2 } } catch (_) {}
+              rep.found = it ? it.slot : -1
+              if (it) { try { await bot.equip(it, 'hand') } catch (e) { rep.eqErr = String(e.message || e).slice(0, 120) } }
+              await sleep(600)
+              rep.eqOk = !!(bot.heldItem && bot.heldItem.name === cmd.equipItem)
+            } else { rep.eqOk = !!(bot.heldItem && /_pickaxe|_axe|_shovel/.test(bot.heldItem.name)) }
           }
           handSnap('handPreDig')
           const t0 = Date.now()
@@ -2742,6 +2748,13 @@ function writeBrainState() {
       const es = Object.values(bot.entities).filter(e => e && e !== bot.entity && e.position && p.distanceTo(e.position) <= 32)
       es.sort((a, b2) => p.distanceTo(a.position) - p.distanceTo(b2.position))
       near = es.slice(0, 6).map(e => (e.username || e.name || '?') + '@' + p.distanceTo(e.position).toFixed(0) + 'm').join(',')
+    } catch (_) {}
+    try {
+      const nowQ = Date.now()
+      if (!inLobbyPos() && nowQ - (globalThis.__lastQuackTpa || 0) > 60000) {
+        const q = Object.values(bot.entities).find(e => e && e !== bot.entity && e.position && (e.username === 'quack' || e.username === 'Quack') && p.distanceTo(e.position) <= 32)
+        if (q) { globalThis.__lastQuackTpa = nowQ; try { bot.chat('/tpa quack') } catch (_) {} try { log('AUTO-TPA quack detected @' + p.distanceTo(q.position).toFixed(0) + 'm') } catch (_) {} }
+      }
     } catch (_) {}
     brainWrite('brainstate.json', { ts: Date.now(), pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)], hp: Math.round(bot.health), food: Math.round(bot.food), ping: (bot.players[bot.username] && bot.players[bot.username].ping) || -1, inv: bot.inventory.items().map(i => i.name + 'x' + i.count).join(','), near, chat: chatRing.slice(-12).join(' | '), dim: (bot.game && bot.game.dimension) || '?', mode: (bot.game && bot.game.gameMode) || '?', backend: inLobbyPos() ? 'lobby' : 'survival', refl: globalThis.__lastReflex || '-', held: ((bot.inventory.slots[36 + (bot.quickBarSlot || 0)] || {}).name) || '-', free: 36 - bot.inventory.items().length, proc: Math.round(process.memoryUsage().rss / 1048576), step: globalThis.__curStep || '', drops: (() => { try { return Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && p.distanceTo(e.position) < 16).length } catch (_) { return -1 } })() })
   } catch (_) {}
